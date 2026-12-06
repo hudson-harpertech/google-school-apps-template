@@ -92,6 +92,21 @@ def test_security_headers(client, iap):
     assert r.headers["X-Frame-Options"] == "DENY"
     assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]
     assert r.headers["X-Content-Type-Options"] == "nosniff"
+    assert r.headers["Cache-Control"] == "no-store"
+    assert "max-age" in r.headers["Strict-Transport-Security"]
+    assert "camera=()" in r.headers["Permissions-Policy"]
+
+
+def test_oversized_requests_are_refused(client, iap):
+    headers = {**signed(iap, "it@school.org"), **SAME_SITE}
+    r = client.post("/settings", headers=headers, data=b"x" * (3 * 1024 * 1024),
+                    content_type="application/octet-stream")
+    assert r.status_code == 413
+
+
+def test_refusals_carry_security_headers(client):
+    r = client.get("/")
+    assert r.status_code == 401 and r.headers["X-Frame-Options"] == "DENY"
 
 
 def test_api_refusals_are_json(client):

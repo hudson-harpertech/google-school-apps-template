@@ -1,21 +1,25 @@
-# Opens pull requests when the libraries, base image or GitHub Actions this
-# repo uses have new versions. Each one runs the tests and gets a preview
-# like any other change.
+# Opens pull requests when the Python packages, the base image or the GitHub
+# Actions this repo uses have new versions, updating their fingerprints and
+# commit pins too. Each one runs the tests and gets a preview like any other
+# change, and needs approval like any other change.
+#
+# New versions wait a few days before being offered ("cooldown"), so a bad
+# release published by a hijacked package is usually caught and pulled first.
 version: 2
 updates:
   - package-ecosystem: pip
     directory: /
-    schedule: { interval: monthly }
+    schedule: { interval: weekly }
+    cooldown: { default-days: 5 }
     groups:
       python: { patterns: ["*"] }
-  - package-ecosystem: pip
-    directory: /platform
-    schedule: { interval: monthly }
-    groups:
-      platform: { patterns: ["*"] }
   - package-ecosystem: docker
     directory: /
-    schedule: { interval: monthly }
+    schedule: { interval: weekly }
+    cooldown: { default-days: 5 }
   - package-ecosystem: github-actions
     directory: /
-    schedule: { interval: monthly }
+    schedule: { interval: weekly }
+    cooldown: { default-days: 5 }
+    groups:
+      actions: { patterns: ["*"] }

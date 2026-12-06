@@ -39,7 +39,7 @@ import os
 from functools import wraps
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, g, jsonify, request
+from flask import Flask, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import Forbidden, Unauthorized
 from werkzeug.local import LocalProxy
 
@@ -110,6 +110,12 @@ class SchoolApps:
         if mode == "dev":
             log.warning("Sign-in is in dev mode: everyone is %s.", self.sign_in.email)
         app.extensions[EXTENSION] = self
+        # Refuse oversized uploads and forms rather than reading them into memory.
+        # (Flask's defaults are None, meaning no limit, so set them unless the app chose its own.)
+        if app.config.get("MAX_CONTENT_LENGTH") is None:
+            app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
+        if app.config.get("MAX_FORM_MEMORY_SIZE") is None:
+            app.config["MAX_FORM_MEMORY_SIZE"] = 512 * 1024
         app.before_request(self._load_user)
         if self.security_headers:
             app.after_request(_add_security_headers)
@@ -117,6 +123,9 @@ class SchoolApps:
         app.register_error_handler(Forbidden, _refusal)
 
     def _load_user(self):
+        limit = current_app.config.get("MAX_CONTENT_LENGTH")
+        if limit and (request.content_length or 0) > limit:
+            abort(413)
         try:
             identity = self.sign_in.verify(request.headers.get(ASSERTION_HEADER))
         except SignInError as e:
@@ -150,12 +159,20 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "same-origin",
     "Content-Security-Policy": ("default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; "
                                 "base-uri 'none'; form-action 'self'; object-src 'none'"),
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
 }
 
 
 def _add_security_headers(response):
     for name, value in SECURITY_HEADERS.items():
         response.headers.setdefault(name, value)
+    if request.endpoint != "static":
+        # Pages can show private information: don't keep them in shared or
+        # back-button caches (school computers are often shared).
+        response.headers.setdefault("Cache-Control", "no-store")
     return response
 
 

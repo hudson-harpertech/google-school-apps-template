@@ -1,0 +1,6 @@
+# Tools for testing and checking the app, not shipped in it. Regenerate
+# requirements-dev.txt after changing this file (see requirements.in).
+-c requirements.txt
+
+pytest>=8
+pip-audit>=2.7

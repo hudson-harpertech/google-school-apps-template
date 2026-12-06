@@ -1,38 +1,73 @@
 name: Tests
 
+# Every action is pinned to an exact commit (the comment says which
+# version), so a changed or hijacked tag can't run here. Dependabot updates
+# the pins. Jobs get read-only access and keep no credentials after checkout.
+
 on:
   push:
     branches: [main]
   pull_request:
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   app:
     name: App
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
-          cache: pip
-      - run: pip install -r requirements.txt pytest
+      - run: pip install --require-hashes --no-deps -r requirements.txt -r requirements-dev.txt
       - run: python -m pytest -q tests
         env: { SIGN_IN: dev, DEV_USER: test@example.org, STORE: memory }
 
   platform:
     name: Sign-in library and setup script
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
-          cache: pip
-      - run: pip install -e "platform[test]" PyYAML
+      - run: pip install --require-hashes --no-deps -r requirements.txt -r requirements-dev.txt
       - run: python -m pytest -q platform/tests
+        env: { PYTHONPATH: platform/src }
       - run: python -m pytest -q scripts/tests
-      - name: Build files parse
+      - name: Config files parse
         run: python -c "import yaml,sys; [yaml.safe_load(open(f)) for f in sys.argv[1:]]" deploy/*.yaml app.yaml roles.yaml
+      - name: Every dependency is fingerprinted
+        run: |
+          for f in requirements.txt requirements-dev.txt; do
+            if grep -E '^[A-Za-z0-9_.-]+==' "$f" | grep -v -- '\\$'; then echo "$f has a line without fingerprints"; exit 1; fi
+          done
+      - name: Every action is pinned to a commit
+        run: |
+          bad=$(grep -hE '^\s*-?\s*uses:' .github/workflows/*.yml | grep -vE '@[0-9a-f]{40}( |$)' || true)
+          if [ -n "$bad" ]; then echo "Not pinned to a commit:"; echo "$bad"; exit 1; fi
+
+  vulnerabilities:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - run: pip install --require-hashes --no-deps -r requirements-dev.txt
+      - name: Check the app's packages against known vulnerabilities
+        run: pip-audit --strict --disable-pip --no-deps -r requirements.txt

@@ -1,0 +1,20 @@
+# What the app needs to run, including the sign-in library's own needs (the
+# library itself is loaded from platform/src). IT approves changes here.
+#
+# Exact versions and their fingerprints live in requirements.txt, which is
+# generated from this file. After changing this file, regenerate it with:
+#
+#   pip install pip-tools
+#   pip-compile --generate-hashes --allow-unsafe --strip-extras requirements.in
+#   pip-compile --generate-hashes --allow-unsafe --strip-extras requirements-dev.in
+#
+# Installs check every download against its fingerprint, so a tampered or
+# swapped package is refused. Dependabot keeps both files up to date.
+
+Flask>=3.1
+gunicorn>=23
+google-cloud-firestore>=2.20
+PyYAML>=6.0
+PyJWT[crypto]>=2.8
+requests>=2.31
+google-auth>=2.29

@@ -11,5 +11,4 @@ venv
 deploy
 docs
 scripts
-tests
-platform/tests
+*.md

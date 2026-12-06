@@ -58,7 +58,8 @@ def test_database_condition_cannot_reach_a_sibling():
 def dry_run(tmp_path, monkeypatch, command="app", extra=()):
     cloud = setup.Cloud("demo-project", dry_run=True)
     args = setup.argparse.Namespace(command=command, name=None, project="demo-project", project_number="42",
-                                    repo="school/hello", which="both", value=None, dry_run=True, yes=True)
+                                    repo="school/hello", which="both", dry_run=True, yes=True,
+                                    allow_unreviewed=False)
     for k, v in extra:
         setattr(args, k, v)
     monkeypatch.setattr(setup.AppConfig, "load", classmethod(lambda cls, path=None: cls.parse(GOOD)))
@@ -127,9 +128,11 @@ def test_access_matches_app_yaml(tmp_path, monkeypatch):
 
 
 def test_secret_must_be_listed(tmp_path, monkeypatch):
+    monkeypatch.setattr(setup.getpass, "getpass", lambda prompt: "s3cret")
     with pytest.raises(setup.SetupError, match="isn't in app.yaml"):
-        dry_run(tmp_path, monkeypatch, command="secret", extra=[("name", "other"), ("value", "x")])
-    cmds = dry_run(tmp_path, monkeypatch, command="secret", extra=[("name", "api_key"), ("value", "x")])
+        dry_run(tmp_path, monkeypatch, command="secret", extra=[("name", "other")])
+    cmds = dry_run(tmp_path, monkeypatch, command="secret", extra=[("name", "api_key")])
+    assert not any("s3cret" in c for c in cmds)  # the value goes in on stdin, never in a command
     assert find(cmds, "secrets versions add hello-school-api_key")
     assert find(cmds, "secrets versions add hello-school-preview-api_key")
 
@@ -138,3 +141,67 @@ def test_github_repo_parsing():
     assert setup.github_repo("https://github.com/a/b.git") == ("a", "b")
     assert setup.github_repo("git@github.com:a/b.git") == ("a", "b")
     assert setup.github_repo("a/b") == ("a", "b")
+
+
+def test_live_database_is_protected_and_backed_up(tmp_path, monkeypatch):
+    cmds = dry_run(tmp_path, monkeypatch)
+    [live] = find(cmds, "firestore databases create", "--database=hello-school-live")
+    assert "--delete-protection" in live and "--enable-pitr" in live
+    assert find(cmds, "backups schedules create", "--database=hello-school-live", "--recurrence=daily")
+
+
+def test_school_blocks_service_account_keys(tmp_path, monkeypatch):
+    cmds = dry_run(tmp_path, monkeypatch, command="school")
+    assert find(cmds, "org-policies enable-enforce iam.disableServiceAccountKeyCreation")
+    assert find(cmds, "org-policies enable-enforce iam.disableServiceAccountKeyUpload")
+
+
+class Fake:
+    def __init__(self, stdout="", returncode=0):
+        self.stdout, self.returncode = stdout, returncode
+
+
+@pytest.mark.parametrize("head, main, dirty, ok", [
+    ("abc", "abc", "", True),
+    ("abc", "def", "", False),        # a branch, fork or old commit
+    ("abc", "abc", " M scripts/setup.py", False),  # edited locally
+])
+def test_setup_runs_only_from_reviewed_main(monkeypatch, head, main, dirty, ok):
+    answers = {"HEAD": head, "origin/main": main}
+
+    def run(cmd, capture_output=True, text=True):
+        if "rev-parse" in cmd:
+            return Fake(answers[cmd[-1]])
+        if "status" in cmd:
+            return Fake(dirty)
+        return Fake()
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    args = setup.argparse.Namespace(dry_run=False, allow_unreviewed=False)
+    if ok:
+        setup.require_reviewed_code(args)
+    else:
+        with pytest.raises(setup.SetupError, match="reviewed"):
+            setup.require_reviewed_code(args)
+        args.allow_unreviewed = True
+        setup.require_reviewed_code(args)
+
+
+def test_widened_permissions_are_spotted():
+    n = setup.Names(app="hello", project="p", number="1", region="r")
+
+    class Cloud(setup.Cloud):
+        def json(self, *args):
+            return {"bindings": [
+                {"role": "roles/datastore.user", "members": [f"serviceAccount:{n.runtime_sa('live')}"],
+                 "condition": {"expression": "..."}},
+                {"role": "roles/logging.logWriter", "members": [f"serviceAccount:{n.deploy_sa('preview')}"]},
+                {"role": "roles/datastore.user", "members": [f"serviceAccount:{n.runtime_sa('preview')}"]},
+                {"role": "roles/run.admin", "members": [f"serviceAccount:{n.deploy_sa('preview')}"]},
+                {"role": "roles/owner", "members": ["user:it@example.edu"]},
+            ]}
+
+    found = setup.extra_project_roles(Cloud("p"), n)
+    assert len(found) == 2
+    assert any("every database" in f and "hello-preview" in f for f in found)
+    assert any("roles/run.admin" in f for f in found)

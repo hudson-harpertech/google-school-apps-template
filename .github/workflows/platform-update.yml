@@ -1,12 +1,18 @@
 # Keeps a school's app repo up to date with the shared template.
 #
-# Once a month (or when run by hand from the Actions tab), this compares the
-# sign-in library, setup script and deploy files with the newest release of
-# the template, and opens a pull request with any changes. Nothing changes
-# until someone reviews and merges it.
+# Once a month (or when run by hand from the Actions tab), this checks the
+# template's newest release and, if its shared files differ from this repo's,
+# opens a pull request. Nothing changes until someone reviews and merges it.
+#
+# To keep a hijacked template from reaching schools, it only offers a release
+# that:
+#   - GitHub has signed as an immutable release (gh release verify), so it
+#     can't have been swapped after publishing, and
+#   - has been public for at least WAIT_DAYS days, so a bad release can be
+#     spotted and pulled before anyone is offered it.
 #
 # It needs Settings > Actions > General > "Allow GitHub Actions to create and
-# approve pull requests" turned on. It does nothing in the template repo itself.
+# approve pull requests". It does nothing in the template repo itself.
 
 name: Template updates
 
@@ -15,43 +21,82 @@ on:
     - cron: "17 14 3 * *"
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 env:
   UPSTREAM: hudson-harpertech/google-school-apps-template
   PATHS: platform scripts deploy
+  WAIT_DAYS: 7
 
 jobs:
   update:
     if: github.repository != 'hudson-harpertech/google-school-apps-template'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
-      - uses: actions/checkout@v7
-      - name: Find the newest release
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Find the newest release, and check it can be trusted
         id: release
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          tag=$(gh release view --repo "$UPSTREAM" --json tagName --jq .tagName 2>/dev/null || true)
-          if [ -z "$tag" ]; then echo "No release yet."; fi
+          set -euo pipefail
+          info=$(gh api "repos/$UPSTREAM/releases/latest" 2>/dev/null || true)
+          tag=$(jq -r '.tag_name // empty' <<<"$info")
+          if [ -z "$tag" ]; then echo "No release yet."; exit 0; fi
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::Unexpected tag name: $tag"; exit 1; fi
+          published=$(jq -r '.published_at' <<<"$info")
+          age_days=$(( ( $(date +%s) - $(date -d "$published" +%s) ) / 86400 ))
+          if [ "$age_days" -lt "$WAIT_DAYS" ]; then
+            echo "$tag is $age_days day(s) old; waiting until it's $WAIT_DAYS."; exit 0
+          fi
+          if ! gh release verify "$tag" --repo "$UPSTREAM"; then
+            echo "::error::$tag isn't a verified immutable release, so it isn't offered. Tell the template's maintainers."
+            exit 1
+          fi
+          commit=$(gh api "repos/$UPSTREAM/commits/$tag" --jq .sha)
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
       - name: Copy its shared files
         if: steps.release.outputs.tag != ''
+        env: { COMMIT: "${{ steps.release.outputs.commit }}" }
         run: |
-          git clone --depth 1 --branch "${{ steps.release.outputs.tag }}" "https://github.com/$UPSTREAM" /tmp/upstream
+          set -euo pipefail
+          git init -q /tmp/upstream
+          git -C /tmp/upstream fetch -q --depth 1 "https://github.com/$UPSTREAM" "$COMMIT"
+          git -C /tmp/upstream checkout -q FETCH_HEAD
+          test "$(git -C /tmp/upstream rev-parse HEAD)" = "$COMMIT"
           for p in $PATHS; do rm -rf "$p"; cp -R "/tmp/upstream/$p" "$p"; done
+
       - name: Open a pull request if anything changed
         if: steps.release.outputs.tag != ''
-        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ steps.release.outputs.tag }}" }
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          TAG: "${{ steps.release.outputs.tag }}"
+          COMMIT: "${{ steps.release.outputs.commit }}"
         run: |
-          if git diff --quiet && [ -z "$(git status --porcelain)" ]; then echo "Already up to date."; exit 0; fi
+          set -euo pipefail
+          if [ -z "$(git status --porcelain -- $PATHS)" ]; then echo "Already up to date."; exit 0; fi
           branch="template-update-$TAG"
           if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then echo "PR already open."; exit 0; fi
+          changed=$(git status --porcelain -- $PATHS | awk '{print "- `" $2 "`"}')
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$branch"
-          git add -A $PATHS
-          git commit -m "Update shared files to template $TAG"
-          git push origin "$branch"
-          gh pr create --title "Update shared files to template $TAG" --body "Brings \`$PATHS\` up to date with [$UPSTREAM $TAG](https://github.com/$UPSTREAM/releases/tag/$TAG). Read the release notes for anything to do after merging, such as running \`python3 scripts/setup.py app\` again."
+          git checkout -q -b "$branch"
+          git add -A -- $PATHS
+          git commit -q -m "Update shared files to template $TAG"
+          git push -q origin "$branch"
+          cat > /tmp/body.md <<EOF
+          Brings the shared files up to date with [$UPSTREAM $TAG](https://github.com/$UPSTREAM/releases/tag/$TAG), commit \`$COMMIT\`. GitHub verified it as an immutable release, and it has been public for at least $WAIT_DAYS days.
+
+          **Review before merging.** \`scripts/\` runs with full control of your Google Cloud project, and \`platform/\` decides who can sign in. Read the release notes, look over the changes below, and don't merge anything you didn't expect.
+
+          Changed:
+          $changed
+
+          After merging, read the release notes for anything to do, such as running \`python3 scripts/setup.py app\` again. (Tests don't start by themselves on pull requests opened by this workflow: close and reopen it to run them.)
+          EOF
+          gh pr create --title "Update shared files to template $TAG" --body-file /tmp/body.md
