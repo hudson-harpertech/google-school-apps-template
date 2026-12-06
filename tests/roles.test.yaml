@@ -1,0 +1,9 @@
+# Roles used only by the tests, so they don't depend on your real roles.yaml.
+domain: school.org
+default_role: viewer
+roles:
+  admin:
+    users: [owner@school.org]
+  editor:
+    groups: [staff@school.org]
+  viewer: {}
