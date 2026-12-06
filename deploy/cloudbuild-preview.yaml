@@ -13,7 +13,7 @@
 
 steps:
   - id: test
-    name: python:3.13-slim
+    name: python:3.15-slim
     entrypoint: bash
     args:
       - -c

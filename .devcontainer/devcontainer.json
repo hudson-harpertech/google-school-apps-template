@@ -1,6 +1,11 @@
 {
   "name": "School app (local, pretend sign-in)",
-  "image": "mcr.microsoft.com/devcontainers/python:3.13",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "features": {
+    "ghcr.io/devcontainers/features/python:1": {
+      "version": "3.15"
+    }
+  },
   "postCreateCommand": "pip install -r requirements.txt pytest",
   "containerEnv": {
     "SIGN_IN": "dev",
@@ -8,7 +13,14 @@
     "DEV_GROUPS": "staff@school.org",
     "STORE": "memory"
   },
-  "forwardPorts": [8080],
-  "portsAttributes": { "8080": { "label": "App", "onAutoForward": "openPreview" } },
+  "forwardPorts": [
+    8080
+  ],
+  "portsAttributes": {
+    "8080": {
+      "label": "App",
+      "onAutoForward": "openPreview"
+    }
+  },
   "postAttachCommand": "flask --app main run --port 8080 --debug"
 }
