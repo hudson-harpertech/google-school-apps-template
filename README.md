@@ -53,7 +53,7 @@ staff can post, and the owner can delete. Replace it with your own.
 Files marked "Template" come from this repo; a monthly workflow opens a pull
 request in each school's copy when they have a new release.
 
-More: [SECURITY.md](SECURITY.md) · [docs/GITHUB.md](docs/GITHUB.md)
+More: [SECURITY.md](SECURITY.md) (what could go wrong and what stops it) · [docs/GITHUB.md](docs/GITHUB.md) · [docs/MAINTAINING.md](docs/MAINTAINING.md)
 
 ## License
 

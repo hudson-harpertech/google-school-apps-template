@@ -8,17 +8,21 @@ app/store.py, and pages are in app/views.py with templates in app/templates.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
-import yaml
-from flask import Flask
-
-from school_apps.flask import SchoolApps
-
-from .store import make_store
-from .views import bp
-
 ROOT = Path(__file__).resolve().parent.parent
+# The sign-in library is loaded from this repo's own platform/ folder, ahead
+# of anything else installed, so the reviewed copy is always the one used.
+sys.path.insert(0, str(ROOT / "platform" / "src"))
+
+import yaml  # noqa: E402
+from flask import Flask  # noqa: E402
+
+from school_apps.flask import SchoolApps  # noqa: E402
+
+from .store import make_store  # noqa: E402
+from .views import bp  # noqa: E402
 
 
 def create_app(environ=None, store=None) -> Flask:

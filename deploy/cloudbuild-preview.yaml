@@ -13,26 +13,28 @@
 
 steps:
   - id: test
-    name: python:3.15-slim
-    entrypoint: bash
-    args:
-      - -c
-      - pip install -q -r requirements.txt pytest && python -m pytest -q tests
-    env: [SIGN_IN=dev, DEV_USER=test@example.org, STORE=memory]
+    # Builds the image up to its test stage, which runs every test inside it.
+    name: gcr.io/cloud-builders/docker
+    args: [build, --target, test, .]
 
   - id: build
     name: gcr.io/cloud-builders/docker
-    args: [build, -t, "${_IMAGE}:${COMMIT_SHA}", .]
+    args: [build, --target, app, -t, "${_IMAGE}:${COMMIT_SHA}", .]
 
   - id: push
     name: gcr.io/cloud-builders/docker
-    args: [push, "${_IMAGE}:${COMMIT_SHA}"]
+    entrypoint: bash
+    args:
+      - -c
+      # Deploy by exact fingerprint, so what was tested is what runs.
+      - docker push "${_IMAGE}:${COMMIT_SHA}" && docker inspect --format '{{index .RepoDigests 0}}' "${_IMAGE}:${COMMIT_SHA}" > /workspace/image
 
   - id: deploy
     name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
-    entrypoint: gcloud
-    args: [run, deploy, "${_SERVICE}", --image, "${_IMAGE}:${COMMIT_SHA}", --region, "${_REGION}",
-           --no-traffic, --tag, "pr-${_PR_NUMBER}", --quiet]
+    entrypoint: bash
+    args:
+      - -c
+      - gcloud run deploy "${_SERVICE}" --image "$$(cat /workspace/image)" --region "${_REGION}" --no-traffic --tag "pr-${_PR_NUMBER}" --quiet
 
   - id: comment
     name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim

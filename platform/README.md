@@ -38,7 +38,7 @@ def settings():
 ```
 
 Apps made from the template install it from their own `platform/` folder
-(`./platform[flask]` in `requirements.txt`). That folder is kept in step
+(`platform/src`, put first on the import path). That folder is kept in step
 with the template's releases by the "Template updates" workflow, which opens
 a pull request when there's a new one.
 
@@ -65,6 +65,6 @@ group doesn't count.
 ## Tests
 
 ```
-pip install -e ".[test]"
-python -m pytest
+pip install --require-hashes --no-deps -r ../requirements.txt -r ../requirements-dev.txt
+PYTHONPATH=src python -m pytest
 ```

@@ -232,14 +232,21 @@ def service_accounts(cloud: Cloud, n: Names, cfg: AppConfig):
 def databases(cloud: Cloud, n: Names):
     step("Databases (each copy reaches only its own)")
     for env in ENVS:
-        if not cloud.exists("firestore", "databases", "describe", f"--database={n.database(env)}"):
-            extra = ["--delete-protection"] if env == "live" else []
-            cloud.do("firestore", "databases", "create", f"--database={n.database(env)}",
-                     f"--location={n.region}", "--type=firestore-native", *extra)
+        db = f"--database={n.database(env)}"
+        if not cloud.exists("firestore", "databases", "describe", db):
+            # The live database can't be deleted by accident, and can be rewound
+            # to any minute in the last 7 days if its data is damaged.
+            extra = ["--delete-protection", "--enable-pitr"] if env == "live" else []
+            cloud.do("firestore", "databases", "create", db, f"--location={n.region}", "--type=firestore-native",
+                     *extra)
         cloud.do("projects", "add-iam-policy-binding", n.project, f"--member=serviceAccount:{n.runtime_sa(env)}",
                  "--role=roles/datastore.user",
                  f"--condition=expression={n.database_condition(env)},title=only-{n.database(env)}",
                  "--format=none")
+    live = f"--database={n.database('live')}"
+    if not cloud.query("firestore", "backups", "schedules", "list", live, "--format=value(name)")[1].strip():
+        say("  Daily backups of the live database, kept for 14 days:")
+        cloud.do("firestore", "backups", "schedules", "create", live, "--recurrence=daily", "--retention=14d")
 
 
 def secrets(cloud: Cloud, n: Names, cfg: AppConfig):
@@ -343,9 +350,42 @@ def triggers(cloud: Cloud, n: Names, owner: str, repo: str):
 
 # --- Commands --------------------------------------------------------------------
 
+def require_reviewed_code(args):
+    """This script runs with full control of the project, so it should only ever
+    be the reviewed copy on main, unchanged, never a fork, branch or edited copy."""
+    if args.dry_run or args.allow_unreviewed:
+        return
+
+    def git(*a):
+        return subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True)
+
+    git("fetch", "-q", "origin", "main")
+    head, main = git("rev-parse", "HEAD").stdout.strip(), git("rev-parse", "origin/main").stdout.strip()
+    dirty = git("status", "--porcelain").stdout.strip()
+    if not head or head != main or dirty:
+        raise SetupError(
+            "This copy of the setup script isn't the reviewed one on main"
+            + (" (it has local edits)" if dirty else " (it's on another branch or commit)") + ".\n"
+            "It runs with full control of your Google Cloud project, so run it only from your repo's main:\n"
+            "  git checkout main && git reset --hard origin/main\n"
+            "If you're sure, add --allow-unreviewed.")
+
+
+def block_service_account_keys(cloud: Cloud):
+    step("Blocking downloadable service account keys")
+    say("  Keys are long-lived passwords for service accounts. Nothing here needs them, and a leaked one")
+    say("  is a common way in, so this project refuses to create or upload them.")
+    for policy in ("iam.disableServiceAccountKeyCreation", "iam.disableServiceAccountKeyUpload"):
+        if cloud.do("resource-manager", "org-policies", "enable-enforce", policy, check=False) != 0:
+            say(f"  Couldn't set {policy}: you need the Organization Policy Administrator role.")
+            say("  Ask your Google Workspace admin to turn it on for this project.")
+
+
 def cmd_school(cloud: Cloud, args):
+    require_reviewed_code(args)
     say(f"Setting up project {cloud.project} for school apps.")
     enable_apis(cloud)
+    block_service_account_keys(cloud)
     code, parent = cloud.query("projects", "describe", cloud.project, "--format=value(parent.type)")
     if code == 0 and parent.strip() != "organization":
         say("\n  Note: this project isn't in a Google Workspace organization. Sign-in still works, but IAP's")
@@ -360,6 +400,7 @@ def setup_names(cloud: Cloud, cfg: AppConfig, args) -> Names:
 
 
 def cmd_app(cloud: Cloud, args):
+    require_reviewed_code(args)
     cfg = AppConfig.load()
     left = cfg.placeholders()
     if left and not args.dry_run:
@@ -402,11 +443,13 @@ def next_steps(n: Names, cfg: AppConfig, roles_text: str):
 
 
 def cmd_access(cloud: Cloud, args):
+    require_reviewed_code(args)
     cfg = AppConfig.load()
     access(cloud, setup_names(cloud, cfg, args), cfg)
 
 
 def cmd_secret(cloud: Cloud, args):
+    require_reviewed_code(args)
     cfg = AppConfig.load()
     n = setup_names(cloud, cfg, args)
     if args.name == "github-comment-token":
@@ -416,7 +459,8 @@ def cmd_secret(cloud: Cloud, args):
         targets = [n.secret(env, args.name) for env in envs]
     else:
         raise SetupError(f"{args.name} isn't in app.yaml's secrets. Add it there (by pull request) first.")
-    value = args.value if args.value is not None else getpass.getpass(f"Value for {args.name} (hidden): ")
+    # Typed at a hidden prompt, never on the command line, so it stays out of shell history.
+    value = getpass.getpass(f"Value for {args.name} (hidden): ")
     if not value:
         raise SetupError("No value given; nothing changed.")
     for name in targets:
@@ -477,6 +521,29 @@ def cmd_check(cloud: Cloud, args) -> int:
         have = iap_members(cloud, n, env)
         wanted = set(cfg.access if env == "live" else cfg.preview_access)
         result(have == wanted, "who can open it matches app.yaml", "run: python3 scripts/setup.py access")
+    step("Safety")
+    db = n.database("live")
+    live_db = cloud.json("firestore", "databases", "describe", f"--database={db}") or {}
+    if live_db:
+        result(live_db.get("deleteProtectionState") == "DELETE_PROTECTION_ENABLED",
+               f"{db} can't be deleted by accident")
+        result(live_db.get("pointInTimeRecoveryEnablement") == "POINT_IN_TIME_RECOVERY_ENABLED",
+               f"{db} can be rewound up to 7 days", f"gcloud firestore databases update --database={db} --enable-pitr")
+        backups = cloud.query("firestore", "backups", "schedules", "list", f"--database={db}", "--format=value(name)")
+        result(bool(backups[1].strip()), f"{db} is backed up daily", "run: python3 scripts/setup.py app")
+    for env in ENVS:
+        for email in (n.runtime_sa(env), n.deploy_sa(env)):
+            keys = cloud.query("iam", "service-accounts", "keys", "list", f"--iam-account={email}",
+                               "--managed-by=user", "--format=value(name)")
+            result(keys[0] == 0 and not keys[1].strip(), f"no downloadable keys for {email.split('@')[0]}",
+                   "delete them: gcloud iam service-accounts keys list --iam-account=" + email)
+        policy = cloud.json("run", "services", "get-iam-policy", n.service(env), f"--region={n.region}") or {}
+        public = [m for b in policy.get("bindings", []) for m in b.get("members", [])
+                  if m in ("allUsers", "allAuthenticatedUsers")]
+        result(not public, f"{n.service(env)} can't be called without signing in",
+               f"remove {', '.join(public)} from the service's Cloud Run Invoker role")
+    for problem in extra_project_roles(cloud, n):
+        result(False, problem, "remove it in IAM; the setup script never grants it")
     step("This repo")
     owners = (ROOT / ".github" / "CODEOWNERS")
     owner, _ = github_repo(args.repo)
@@ -492,7 +559,31 @@ def cmd_check(cloud: Cloud, args) -> int:
     return 0
 
 
+ALLOWED_PROJECT_ROLES = {"runtime": {"roles/datastore.user"}, "deploy": {"roles/logging.logWriter"}}
+
+
+def extra_project_roles(cloud: Cloud, n: Names) -> list[str]:
+    """Project-wide roles held by the app's accounts beyond what setup grants:
+    someone widened them, by mistake or otherwise."""
+    policy = cloud.json("projects", "get-iam-policy", n.project) or {}
+    accounts = {f"serviceAccount:{n.runtime_sa(e)}": "runtime" for e in ENVS}
+    accounts.update({f"serviceAccount:{n.deploy_sa(e)}": "deploy" for e in ENVS})
+    found = []
+    for b in policy.get("bindings", []):
+        for member in b.get("members", []):
+            kind = accounts.get(member)
+            if not kind:
+                continue
+            allowed = b["role"] in ALLOWED_PROJECT_ROLES[kind]
+            if kind == "runtime" and allowed and not b.get("condition"):
+                found.append(f"{member.split(':')[1]} can reach every database, not just its own")
+            elif not allowed:
+                found.append(f"{member.split(':')[1]} has project-wide {b['role']}")
+    return found
+
+
 def cmd_remove(cloud: Cloud, args):
+    require_reviewed_code(args)
     cfg = AppConfig.load()
     n = setup_names(cloud, cfg, args)
     say(f"This takes {cfg.title} offline: it deletes both build triggers and both services.")
@@ -522,7 +613,8 @@ def main(argv=None) -> int:
     parser.add_argument("--repo", help="GitHub repo as OWNER/NAME (default: this folder's origin)")
     parser.add_argument("--which", choices=["live", "preview", "both"], default="both",
                         help="secret: which copy gets the value (default both)")
-    parser.add_argument("--value", help=argparse.SUPPRESS)
+    parser.add_argument("--allow-unreviewed", action="store_true",
+                        help="run even though this isn't the reviewed copy on main (not recommended)")
     parser.add_argument("--dry-run", action="store_true", help="print the commands without running them")
     parser.add_argument("--yes", action="store_true", help="don't stop to ask")
     args = parser.parse_args(argv)

@@ -13,4 +13,4 @@
 /roles.yaml              @hudson-harpertech
 /CLAUDE.md               @hudson-harpertech
 /.github/                @hudson-harpertech
-/requirements.txt        @hudson-harpertech
+/requirements*           @hudson-harpertech
