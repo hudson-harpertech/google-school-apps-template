@@ -1,8 +1,11 @@
 """Tests for the example app. Run with: python -m pytest tests
 
 These sign in with the library's local "dev" mode, as a person in the
-groups each test names, and keep data in memory.
+groups each test names, use the roles in tests/roles.test.yaml (not your
+real roles.yaml), and keep data in memory.
 """
+
+from pathlib import Path
 
 import pytest
 
@@ -10,10 +13,11 @@ from app import create_app
 from app.store import MemoryStore
 
 SAME_SITE = {"Origin": "http://localhost"}
+TEST_ROLES = str(Path(__file__).with_name("roles.test.yaml"))
 
 
 def client_for(email, groups=""):
-    env = {"SIGN_IN": "dev", "DEV_USER": email, "DEV_GROUPS": groups, "STORE": "memory"}
+    env = {"SIGN_IN": "dev", "DEV_USER": email, "DEV_GROUPS": groups, "STORE": "memory", "ROLES_FILE": TEST_ROLES}
     return create_app(environ=env, store=SHARED).test_client()
 
 
@@ -68,3 +72,9 @@ def test_text_is_escaped():
     staff.post("/announcements", data={"text": "<script>alert(1)</script>"}, headers=SAME_SITE)
     page = staff.get("/").text
     assert "<script>alert(1)" not in page and "&lt;script&gt;" in page
+
+
+def test_your_roles_yaml_is_valid():
+    # Your real roles.yaml must load, or the app would refuse to start.
+    from school_apps.roles import RolesConfig
+    RolesConfig.load(Path(__file__).resolve().parent.parent / "roles.yaml")

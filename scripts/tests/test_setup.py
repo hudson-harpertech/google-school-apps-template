@@ -35,9 +35,10 @@ def test_placeholders_are_spotted():
     assert setup.AppConfig.parse(GOOD).placeholders() == []
 
 
-def test_the_templates_own_files_parse():
+def test_this_repos_app_yaml_is_valid():
+    # Checks your real app.yaml, whatever the app is called.
     cfg = setup.AppConfig.load()
-    assert cfg.name == "hello-school"
+    assert setup.NAME.match(cfg.name)
 
 
 def test_names_fit_google_limits():
