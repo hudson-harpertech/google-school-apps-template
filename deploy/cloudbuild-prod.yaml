@@ -1,0 +1,42 @@
+# The live app. Runs when a pull request is merged into main.
+#
+# It tests, builds and deploys main to the app's live service. The service's
+# settings (who it runs as, its database, secrets and sign-in) were set by
+# the setup script and are kept; only the code changes.
+#
+# The setup script creates the trigger and fills in the _ values.
+
+steps:
+  - id: test
+    name: python:3.13-slim
+    entrypoint: bash
+    args:
+      - -c
+      - pip install -q -r requirements.txt pytest && python -m pytest -q tests
+    env: [SIGN_IN=dev, DEV_USER=test@example.org, STORE=memory]
+
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    args: [build, -t, "${_IMAGE}:${COMMIT_SHA}", .]
+
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args: [push, "${_IMAGE}:${COMMIT_SHA}"]
+
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args: [run, deploy, "${_SERVICE}", --image, "${_IMAGE}:${COMMIT_SHA}", --region, "${_REGION}", --quiet]
+
+substitutions:
+  _APP: hello-school
+  _REGION: us-west1
+  _SERVICE: ${_APP}
+  _IMAGE: ${_REGION}-docker.pkg.dev/${PROJECT_ID}/school-apps/${_APP}
+
+options:
+  dynamicSubstitutions: true
+  substitutionOption: ALLOW_LOOSE
+  logging: CLOUD_LOGGING_ONLY
+
+timeout: 1200s

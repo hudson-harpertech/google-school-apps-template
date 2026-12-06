@@ -25,6 +25,11 @@ Cloud Run:
     DEV_GROUPS    comma-separated groups DEV_USER is in, with "dev"
 
 "dev" refuses to start on Cloud Run, so a deployed app can't skip sign-in.
+
+It also refuses changes (POST, PUT, DELETE...) whose Origin or Referer is
+another site, so a page elsewhere can't use a signed-in person's browser to
+change things here, and adds security headers that stop the app being shown
+inside other sites' frames.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ from __future__ import annotations
 import logging
 import os
 from functools import wraps
+from urllib.parse import urlsplit
 
 from flask import Flask, abort, g, jsonify, request
 from werkzeug.exceptions import Forbidden, Unauthorized
@@ -67,8 +73,10 @@ class DevSignIn:
 
 class SchoolApps:
     def __init__(self, app: Flask | None = None, *, roles: RolesConfig | None = None,
-                 sign_in=None, groups: GroupChecker | None = None, environ=None):
+                 sign_in=None, groups: GroupChecker | None = None, environ=None,
+                 check_origin: bool = True, security_headers: bool = True):
         self._roles, self._sign_in, self._groups = roles, sign_in, groups
+        self.check_origin, self.security_headers = check_origin, security_headers
         self._environ = os.environ if environ is None else environ
         if app is not None:
             self.init_app(app)
@@ -103,6 +111,8 @@ class SchoolApps:
             log.warning("Sign-in is in dev mode: everyone is %s.", self.sign_in.email)
         app.extensions[EXTENSION] = self
         app.before_request(self._load_user)
+        if self.security_headers:
+            app.after_request(_add_security_headers)
         app.register_error_handler(Unauthorized, _refusal)
         app.register_error_handler(Forbidden, _refusal)
 
@@ -117,6 +127,36 @@ class SchoolApps:
         if not roles:
             log.info("%s is signed in but holds no role here.", identity.email)
             abort(403)
+        if self.check_origin and request.method not in SAFE_METHODS and not _same_origin():
+            # A page on another site can't make a signed-in person's browser change things here.
+            log.warning("Refused a cross-site %s to %s from %s.", request.method, request.path,
+                        request.headers.get("Origin") or request.headers.get("Referer") or "nowhere")
+            abort(403)
+
+
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _same_origin() -> bool:
+    source = request.headers.get("Origin") or request.headers.get("Referer")
+    if not source or source == "null":
+        return False
+    return urlsplit(source).netloc.lower() == request.host.lower()
+
+
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "same-origin",
+    "Content-Security-Policy": ("default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; "
+                                "base-uri 'none'; form-action 'self'; object-src 'none'"),
+}
+
+
+def _add_security_headers(response):
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
 
 
 def _get_user() -> User:

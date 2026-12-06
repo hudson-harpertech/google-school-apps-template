@@ -1,0 +1,140 @@
+"""Tests for scripts/setup.py. They run it in --dry-run mode and check the
+gcloud commands it would run, especially that the preview copy and its
+deploy account can never reach the live copy."""
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "setup.py"
+spec = importlib.util.spec_from_file_location("setup_script", SCRIPT)
+setup = importlib.util.module_from_spec(spec)
+sys.modules["setup_script"] = setup
+spec.loader.exec_module(setup)
+
+GOOD = {"name": "hello-school", "title": "Hello", "owner": "it@example.edu", "region": "us-west1",
+        "access": ["group:staff@example.edu"], "preview_access": ["user:it@example.edu"],
+        "secrets": ["api_key"]}
+
+
+@pytest.mark.parametrize("change", [
+    {"name": "Hello"}, {"name": "ab"}, {"name": "a" * 23}, {"name": "hello--school"}, {"name": "hello-"},
+    {"access": []}, {"access": ["staff@example.edu"]}, {"access": ["group:staff"]},
+    {"secrets": ["API-KEY"]}, {"owner": ""},
+])
+def test_bad_app_yaml_is_rejected(change):
+    with pytest.raises(setup.SetupError):
+        setup.AppConfig.parse({**GOOD, **change})
+
+
+def test_placeholders_are_spotted():
+    cfg = setup.AppConfig.parse({**GOOD, "owner": "owner@school.org"})
+    assert cfg.placeholders() == ["owner@school.org"]
+    assert setup.AppConfig.parse(GOOD).placeholders() == []
+
+
+def test_the_templates_own_files_parse():
+    cfg = setup.AppConfig.load()
+    assert cfg.name == "hello-school"
+
+
+def test_names_fit_google_limits():
+    n = setup.Names(app="a" * 22, project="p", number="1", region="us-west1")
+    for env in setup.ENVS:
+        for email in (n.runtime_sa(env), n.deploy_sa(env)):
+            assert 6 <= len(email.split("@")[0]) <= 30
+        assert 4 <= len(n.database(env)) <= 63
+
+
+def test_database_condition_cannot_reach_a_sibling():
+    n = setup.Names(app="abc", project="p", number="1", region="r")
+    live = n.database_condition("live")
+    assert '"projects/p/databases/abc-live"' in live
+    assert 'startsWith("projects/p/databases/abc-live/")' in live  # trailing slash: not abc-live-2
+
+
+def dry_run(tmp_path, monkeypatch, command="app", extra=()):
+    cloud = setup.Cloud("demo-project", dry_run=True)
+    args = setup.argparse.Namespace(command=command, name=None, project="demo-project", project_number="42",
+                                    repo="school/hello", which="both", value=None, dry_run=True, yes=True)
+    for k, v in extra:
+        setattr(args, k, v)
+    monkeypatch.setattr(setup.AppConfig, "load", classmethod(lambda cls, path=None: cls.parse(GOOD)))
+    setup.COMMANDS[command](cloud, args)
+    return [" ".join(c) for c in cloud.done]
+
+
+def find(cmds, *parts):
+    return [c for c in cmds if all(p in c for p in parts)]
+
+
+def test_app_setup_keeps_preview_away_from_live(tmp_path, monkeypatch):
+    cmds = dry_run(tmp_path, monkeypatch)
+    pdeploy = "serviceAccount:hello-school-pdeploy@demo-project.iam.gserviceaccount.com"
+    deploy = "serviceAccount:hello-school-deploy@demo-project.iam.gserviceaccount.com"
+
+    # The preview deploy account is bound only to preview things.
+    for c in find(cmds, pdeploy):
+        assert ("hello-school-preview" in c or "school-apps-preview" in c or "github-comment-token" in c
+                or "roles/logging.logWriter" in c), c
+    # The live deploy account is bound only to live things.
+    for c in find(cmds, deploy):
+        assert "preview" not in c and "github-comment-token" not in c, c
+    # Neither deploy account gets project-wide Cloud Run, IAM or data roles.
+    for c in find(cmds, "projects add-iam-policy-binding"):
+        if "-deploy@" in c or "-pdeploy@" in c:
+            assert "roles/logging.logWriter" in c, c
+
+
+def test_each_copy_reaches_only_its_own_database(tmp_path, monkeypatch):
+    cmds = dry_run(tmp_path, monkeypatch)
+    for env in ("live", "preview"):
+        [binding] = find(cmds, "roles/datastore.user", f"hello-school-{env}@")
+        assert f"databases/hello-school-{env}" in binding
+        other = "preview" if env == "live" else "live"
+        assert f"databases/hello-school-{other}" not in binding
+
+
+def test_services_are_behind_sign_in(tmp_path, monkeypatch):
+    cmds = dry_run(tmp_path, monkeypatch)
+    for env, svc in (("live", "hello-school"), ("preview", "hello-school-preview")):
+        [deploy] = find(cmds, f"run deploy {svc} ")
+        assert "--iap" in deploy and "--no-allow-unauthenticated" in deploy
+        assert f"IAP_AUDIENCE=/projects/42/locations/us-west1/services/{svc}" in deploy
+        assert f"--service-account=hello-school-{env}@" in deploy
+        assert find(cmds, f"add-iam-policy-binding {svc} ", "gcp-sa-iap", "roles/run.invoker")
+    assert "API_KEY=hello-school-api_key:latest" in find(cmds, "run deploy hello-school ")[0]
+    assert "API_KEY=hello-school-preview-api_key:latest" in find(cmds, "run deploy hello-school-preview ")[0]
+
+
+def test_triggers_use_the_right_accounts(tmp_path, monkeypatch):
+    cmds = dry_run(tmp_path, monkeypatch)
+    [prod] = find(cmds, "triggers create github", "--name=hello-school-prod")
+    [preview] = find(cmds, "triggers create github", "--name=hello-school-preview")
+    assert "--branch-pattern=^main$" in prod and "hello-school-deploy@" in prod
+    assert "--pull-request-pattern=^main$" in preview and "hello-school-pdeploy@" in preview
+    assert "COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY" in preview
+    assert "deploy/cloudbuild-preview.yaml" in preview and "deploy/cloudbuild-prod.yaml" in prod
+
+
+def test_access_matches_app_yaml(tmp_path, monkeypatch):
+    cmds = dry_run(tmp_path, monkeypatch, command="access")
+    assert find(cmds, "iap web add-iam-policy-binding", "group:staff@example.edu", "--service=hello-school ")
+    assert find(cmds, "iap web add-iam-policy-binding", "user:it@example.edu", "--service=hello-school-preview")
+    assert not find(cmds, "group:staff@example.edu", "--service=hello-school-preview")
+
+
+def test_secret_must_be_listed(tmp_path, monkeypatch):
+    with pytest.raises(setup.SetupError, match="isn't in app.yaml"):
+        dry_run(tmp_path, monkeypatch, command="secret", extra=[("name", "other"), ("value", "x")])
+    cmds = dry_run(tmp_path, monkeypatch, command="secret", extra=[("name", "api_key"), ("value", "x")])
+    assert find(cmds, "secrets versions add hello-school-api_key")
+    assert find(cmds, "secrets versions add hello-school-preview-api_key")
+
+
+def test_github_repo_parsing():
+    assert setup.github_repo("https://github.com/a/b.git") == ("a", "b")
+    assert setup.github_repo("git@github.com:a/b.git") == ("a", "b")
+    assert setup.github_repo("a/b") == ("a", "b")

@@ -1,0 +1,16 @@
+# Changes to these paths need approval from the people named here, once the
+# branch rule "Require review from Code Owners" is on (see docs/GITHUB.md).
+#
+# In your school's copy, replace @hudson-harpertech with your IT person or
+# team (for example @your-school/it). setup.py check reminds you.
+
+# How sign-in, access and deploys work: IT only.
+/platform/               @hudson-harpertech
+/scripts/                @hudson-harpertech
+/deploy/                 @hudson-harpertech
+/Dockerfile              @hudson-harpertech
+/app.yaml                @hudson-harpertech
+/roles.yaml              @hudson-harpertech
+/CLAUDE.md               @hudson-harpertech
+/.github/                @hudson-harpertech
+/requirements.txt        @hudson-harpertech

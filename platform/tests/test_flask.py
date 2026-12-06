@@ -63,9 +63,35 @@ def test_signed_in_without_a_role_is_403(client, iap):
     assert client.get("/", headers=signed(iap, "parent@school.org")).status_code == 403
 
 
+SAME_SITE = {"Origin": "http://localhost"}
+
+
 def test_require_role(client, iap):
-    assert client.post("/settings", headers=signed(iap, "ms.lee@school.org")).status_code == 403
-    assert client.post("/settings", headers=signed(iap, "it@school.org")).status_code == 200
+    assert client.post("/settings", headers={**signed(iap, "ms.lee@school.org"), **SAME_SITE}).status_code == 403
+    assert client.post("/settings", headers={**signed(iap, "it@school.org"), **SAME_SITE}).status_code == 200
+
+
+@pytest.mark.parametrize("source", [
+    {},                                                   # no Origin or Referer
+    {"Origin": "https://evil.example"},
+    {"Origin": "null"},
+    {"Referer": "https://evil.example/page"},
+    {"Origin": "http://localhost.evil.example"},
+])
+def test_cross_site_changes_are_refused(client, iap, source):
+    assert client.post("/settings", headers={**signed(iap, "it@school.org"), **source}).status_code == 403
+
+
+def test_same_site_referer_is_accepted(client, iap):
+    headers = {**signed(iap, "it@school.org"), "Referer": "http://localhost/settings"}
+    assert client.post("/settings", headers=headers).status_code == 200
+
+
+def test_security_headers(client, iap):
+    r = client.get("/", headers=signed(iap, "ms.lee@school.org"))
+    assert r.headers["X-Frame-Options"] == "DENY"
+    assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
 
 
 def test_api_refusals_are_json(client):

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block main %}
+  {% if user.has_role("editor", "admin") %}
+  <form method="post" action="{{ url_for('main.post_announcement') }}" class="post">
+    <label for="text">New announcement</label>
+    <textarea id="text" name="text" rows="3" maxlength="2000" required>{{ draft or "" }}</textarea>
+    {% if problem %}<p class="problem" role="alert">{{ problem }}</p>{% endif %}
+    <button type="submit">Post</button>
+  </form>
+  {% endif %}
+
+  <section>
+    <h2>Announcements</h2>
+    {% for a in announcements %}
+    <article>
+      <p>{{ a.text }}</p>
+      <footer>
+        {{ a.author }} · {{ a.created.strftime("%b %-d, %Y") }}
+        {% if user.has_role("admin") %}
+        <form method="post" action="{{ url_for('main.delete_announcement', doc_id=a.id) }}" class="inline">
+          <button type="submit" class="link">Delete</button>
+        </form>
+        {% endif %}
+      </footer>
+    </article>
+    {% else %}
+    <p class="empty">Nothing yet.</p>
+    {% endfor %}
+  </section>
+{% endblock %}

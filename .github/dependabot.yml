@@ -1,0 +1,21 @@
+# Opens pull requests when the libraries, base image or GitHub Actions this
+# repo uses have new versions. Each one runs the tests and gets a preview
+# like any other change.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule: { interval: monthly }
+    groups:
+      python: { patterns: ["*"] }
+  - package-ecosystem: pip
+    directory: /platform
+    schedule: { interval: monthly }
+    groups:
+      platform: { patterns: ["*"] }
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: monthly }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
