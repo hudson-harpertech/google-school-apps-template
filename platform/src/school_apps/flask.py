@@ -1,0 +1,161 @@
+"""Flask integration: every request is signed in and has a role, or it's refused.
+
+    from flask import Flask
+    from school_apps.flask import SchoolApps, current_user, require_role
+
+    app = Flask(__name__)
+    SchoolApps(app)
+
+    @app.get("/")
+    def home():                      # any role in roles.yaml may see this
+        return f"Hello {current_user.email}"
+
+    @app.post("/settings")
+    @require_role("admin")           # only admins
+    def settings(): ...
+
+Settings come from environment variables, which the setup script sets on
+Cloud Run:
+
+    SIGN_IN       "iap" (the default) or "dev" for local runs only
+    IAP_AUDIENCE  this service's IAP audience (required with "iap")
+    ROLES_FILE    path to roles.yaml (default: roles.yaml)
+    GROUPS        "cloud-identity" (default with "iap") or "none"
+    DEV_USER      who you are signed in as with "dev"
+    DEV_GROUPS    comma-separated groups DEV_USER is in, with "dev"
+
+"dev" refuses to start on Cloud Run, so a deployed app can't skip sign-in.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from functools import wraps
+
+from flask import Flask, abort, g, jsonify, request
+from werkzeug.exceptions import Forbidden, Unauthorized
+from werkzeug.local import LocalProxy
+
+from .groups import CloudIdentityGroups, GroupChecker, NoGroups, StaticGroups
+from .iap import ASSERTION_HEADER, Identity, IAPVerifier, SignInError
+from .roles import RolesConfig, User
+
+log = logging.getLogger(__name__)
+EXTENSION = "school_apps"
+
+
+class SetupError(RuntimeError):
+    """The app is configured in a way that would be unsafe or can't work."""
+
+
+def on_cloud_run(environ=os.environ) -> bool:
+    return bool(environ.get("K_SERVICE") or environ.get("CLOUD_RUN_JOB"))
+
+
+class DevSignIn:
+    """Pretends one person is signed in. Local runs and tests only."""
+
+    def __init__(self, email: str):
+        if not email or "@" not in email:
+            raise SetupError("SIGN_IN=dev needs DEV_USER set to an email address.")
+        self.email = email.strip().lower()
+
+    def verify(self, _token) -> Identity:
+        return Identity(email=self.email, subject=f"dev:{self.email}", domain=self.email.rsplit("@", 1)[1])
+
+
+class SchoolApps:
+    def __init__(self, app: Flask | None = None, *, roles: RolesConfig | None = None,
+                 sign_in=None, groups: GroupChecker | None = None, environ=None):
+        self._roles, self._sign_in, self._groups = roles, sign_in, groups
+        self._environ = os.environ if environ is None else environ
+        if app is not None:
+            self.init_app(app)
+
+    def init_app(self, app: Flask) -> None:
+        env = self._environ
+        mode = env.get("SIGN_IN", "iap").strip().lower()
+        if mode not in ("iap", "dev"):
+            raise SetupError(f"SIGN_IN must be 'iap' or 'dev', not {mode!r}.")
+        if mode == "dev" and on_cloud_run(env):
+            raise SetupError("SIGN_IN=dev is for local runs only and can't be used on Cloud Run.")
+
+        self.roles = self._roles or RolesConfig.load(env.get("ROLES_FILE", "roles.yaml"))
+        if self._sign_in is not None:
+            self.sign_in = self._sign_in
+        elif mode == "dev":
+            self.sign_in = DevSignIn(env.get("DEV_USER", ""))
+        else:
+            self.sign_in = IAPVerifier(env.get("IAP_AUDIENCE", ""))
+
+        if self._groups is not None:
+            self.groups = self._groups
+        elif mode == "dev":
+            dev_groups = [x.strip() for x in env.get("DEV_GROUPS", "").split(",") if x.strip()]
+            self.groups = StaticGroups({grp: {self.sign_in.email} for grp in dev_groups})
+        elif env.get("GROUPS", "cloud-identity") == "none":
+            self.groups = NoGroups()
+        else:
+            self.groups = CloudIdentityGroups()
+
+        if mode == "dev":
+            log.warning("Sign-in is in dev mode: everyone is %s.", self.sign_in.email)
+        app.extensions[EXTENSION] = self
+        app.before_request(self._load_user)
+        app.register_error_handler(Unauthorized, _refusal)
+        app.register_error_handler(Forbidden, _refusal)
+
+    def _load_user(self):
+        try:
+            identity = self.sign_in.verify(request.headers.get(ASSERTION_HEADER))
+        except SignInError as e:
+            log.warning("Refused a request to %s: %s", request.path, e)
+            abort(401)
+        roles = self.roles.roles_for(identity, self.groups)
+        g.school_user = User(email=identity.email, roles=roles, domain=identity.domain)
+        if not roles:
+            log.info("%s is signed in but holds no role here.", identity.email)
+            abort(403)
+
+
+def _get_user() -> User:
+    user = g.get("school_user")
+    if user is None:
+        raise RuntimeError("No signed-in user. Is SchoolApps(app) set up?")
+    return user
+
+
+current_user: User = LocalProxy(_get_user)  # type: ignore[assignment]
+
+
+def require_role(*names: str):
+    """Only people holding at least one of these roles may use the view."""
+    if not names:
+        raise ValueError("require_role needs at least one role name.")
+
+    def decorator(view):
+        @wraps(view)
+        def wrapper(*args, **kwargs):
+            if not _get_user().has_role(*names):
+                abort(403)
+            return view(*args, **kwargs)
+
+        wrapper.required_roles = frozenset(names)
+        return wrapper
+
+    return decorator
+
+
+MESSAGES = {
+    401: "You're not signed in. Open the app from its link so Google can sign you in.",
+    403: "You're signed in, but you don't have access to this. Ask the app's owner if you need it.",
+}
+
+
+def _refusal(error):
+    code = error.code
+    if request.accept_mimetypes.best == "application/json" or request.path.startswith("/api/"):
+        return jsonify(error=MESSAGES[code]), code
+    return (f"<!doctype html><meta charset=utf-8><title>No access</title>"
+            f"<p style='font:16px system-ui;margin:3rem auto;max-width:32rem'>{MESSAGES[code]}</p>"), code
