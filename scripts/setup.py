@@ -1,0 +1,546 @@
+#!/usr/bin/env python3
+"""Set up and look after a school app on Google Cloud. Run it in Google Cloud Shell.
+
+    python3 scripts/setup.py school          once per Google Cloud project
+    python3 scripts/setup.py app             once per app, and again after app.yaml changes
+    python3 scripts/setup.py access          only update who can open the app, from app.yaml
+    python3 scripts/setup.py secret NAME     set a secret's value (it asks for the value)
+    python3 scripts/setup.py check           test that everything is in place
+    python3 scripts/setup.py remove          take the app offline (its data is kept)
+
+Add --dry-run to see the gcloud commands without running them.
+
+Each app gets two copies, kept apart so an unreviewed pull request can never
+touch real data:
+
+    live      service NAME           runs as NAME-live      database NAME-live
+    preview   service NAME-preview   runs as NAME-preview   database NAME-preview
+
+and two deploy accounts for Cloud Build: NAME-deploy (live only, used after a
+merge to main) and NAME-pdeploy (preview only, used for pull requests).
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+PLACEHOLDER_IMAGE = "us-docker.pkg.dev/cloudrun/container/hello"
+APIS = ["run.googleapis.com", "cloudbuild.googleapis.com", "artifactregistry.googleapis.com",
+        "firestore.googleapis.com", "secretmanager.googleapis.com", "iap.googleapis.com",
+        "cloudidentity.googleapis.com", "iam.googleapis.com", "cloudresourcemanager.googleapis.com"]
+NAME = re.compile(r"^[a-z][a-z0-9-]{1,20}[a-z0-9]$")
+SECRET = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
+MEMBER = re.compile(r"^(user|group):[^@\s]+@[^@\s]+\.[a-z]{2,}$")
+PLACEHOLDERS = ("@school.org", "school.org")
+ENVS = ("live", "preview")
+
+
+class SetupError(Exception):
+    pass
+
+
+# --- The app's description -------------------------------------------------------
+
+@dataclass
+class AppConfig:
+    name: str
+    title: str
+    owner: str
+    region: str
+    access: list[str]
+    preview_access: list[str]
+    secrets: list[str] = field(default_factory=list)
+    student_data: bool = False
+
+    @classmethod
+    def load(cls, path: Path = ROOT / "app.yaml") -> "AppConfig":
+        data = yaml.safe_load(path.read_text()) or {}
+        return cls.parse(data)
+
+    @classmethod
+    def parse(cls, data: dict) -> "AppConfig":
+        name = str(data.get("name", ""))
+        if not NAME.match(name) or "--" in name:
+            raise SetupError("app.yaml: name must be 3-22 lowercase letters, digits or single hyphens, "
+                             "starting with a letter.")
+        for key in ("owner", "region"):
+            if not data.get(key):
+                raise SetupError(f"app.yaml: {key} is required.")
+        access, preview = data.get("access") or [], data.get("preview_access") or []
+        for member in access + preview:
+            if not MEMBER.match(str(member)):
+                raise SetupError(f"app.yaml: {member!r} should look like group:staff@school.org or "
+                                 "user:someone@school.org.")
+        if not access:
+            raise SetupError("app.yaml: access must name at least one group or person.")
+        secrets = data.get("secrets") or []
+        for s in secrets:
+            if not SECRET.match(str(s)):
+                raise SetupError(f"app.yaml: secret name {s!r} must be lowercase letters, digits or _.")
+        return cls(name=name, title=str(data.get("title") or name), owner=str(data["owner"]),
+                   region=str(data["region"]), access=list(access), preview_access=list(preview),
+                   secrets=list(secrets), student_data=bool(data.get("student_data")))
+
+    def placeholders(self) -> list[str]:
+        """Template values that haven't been changed to the school's own."""
+        values = [self.owner, *self.access, *self.preview_access]
+        return [v for v in values if v.endswith(PLACEHOLDERS)]
+
+
+@dataclass(frozen=True)
+class Names:
+    """Every resource name for one app, worked out in one place."""
+
+    app: str
+    project: str
+    number: str
+    region: str
+
+    def service(self, env): return self.app if env == "live" else f"{self.app}-preview"
+    def runtime_sa(self, env): return f"{self.app}-{env}@{self.project}.iam.gserviceaccount.com"
+    def deploy_sa(self, env):
+        return f"{self.app}-{'deploy' if env == 'live' else 'pdeploy'}@{self.project}.iam.gserviceaccount.com"
+    def database(self, env): return f"{self.app}-{env}"
+    def secret(self, env, name): return f"{self.app}-{name}" if env == "live" else f"{self.app}-preview-{name}"
+    def registry(self, env): return "school-apps" if env == "live" else "school-apps-preview"
+    def trigger(self, env): return f"{self.app}-{'prod' if env == 'live' else 'preview'}"
+    def audience(self, env): return f"/projects/{self.number}/locations/{self.region}/services/{self.service(env)}"
+    def comment_secret(self): return f"{self.app}-github-comment-token"
+    def iap_agent(self): return f"service-{self.number}@gcp-sa-iap.iam.gserviceaccount.com"
+
+    def database_condition(self, env) -> str:
+        db = f"projects/{self.project}/databases/{self.database(env)}"
+        return f'resource.name == "{db}" || resource.name.startsWith("{db}/")'
+
+
+# --- Talking to gcloud -----------------------------------------------------------
+
+class Cloud:
+    """Runs gcloud. query() only reads; do() changes things and is skipped in a dry run."""
+
+    def __init__(self, project: str, dry_run: bool = False):
+        self.project, self.dry_run = project, dry_run
+        self.done: list[list[str]] = []
+
+    def _cmd(self, args):
+        return ["gcloud", *args, f"--project={self.project}", "--quiet"]
+
+    def query(self, *args) -> tuple[int, str]:
+        if self.dry_run:
+            return 1, ""
+        p = subprocess.run(self._cmd(args), capture_output=True, text=True)
+        return p.returncode, p.stdout
+
+    def exists(self, *args) -> bool:
+        return self.query(*args, "--format=value(name)")[0] == 0
+
+    def json(self, *args):
+        code, out = self.query(*args, "--format=json")
+        return json.loads(out) if code == 0 and out.strip() else None
+
+    def do(self, *args, stdin: str | None = None, check: bool = True) -> int:
+        cmd = self._cmd(args)
+        self.done.append(cmd)
+        shown = " ".join(cmd)
+        print(f"  $ {shown}")
+        if self.dry_run:
+            return 0
+        p = subprocess.run(cmd, input=stdin, text=True, capture_output=True)
+        if p.returncode != 0 and "--iap" in args and "unrecognized arguments" in p.stderr:
+            # Older gcloud has IAP-on-Cloud-Run only under beta.
+            p = subprocess.run(["gcloud", "beta", *cmd[1:]], input=stdin, text=True, capture_output=True)
+        if p.returncode != 0 and check:
+            raise SetupError(f"This failed:\n  {shown}\n{p.stderr.strip()}")
+        return p.returncode
+
+
+def say(text=""): print(text)
+def step(text): print(f"\n== {text}")
+
+
+def ask_yes(question: str, assume_yes: bool) -> bool:
+    if assume_yes:
+        return True
+    return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+
+
+def current_project(arg: str | None) -> str:
+    if arg:
+        return arg
+    p = subprocess.run(["gcloud", "config", "get-value", "project"], capture_output=True, text=True)
+    project = p.stdout.strip()
+    if not project:
+        raise SetupError("No Google Cloud project chosen. Run: gcloud config set project YOUR_PROJECT_ID")
+    return project
+
+
+def project_number(cloud: Cloud, arg: str | None) -> str:
+    if arg:
+        return arg
+    code, out = cloud.query("projects", "describe", cloud.project, "--format=value(projectNumber)")
+    if code != 0 or not out.strip():
+        raise SetupError(f"Couldn't read project {cloud.project}. Check the ID and that you're signed in.")
+    return out.strip()
+
+
+def github_repo(arg: str | None) -> tuple[str, str]:
+    url = arg or subprocess.run(["git", "-C", str(ROOT), "remote", "get-url", "origin"],
+                                capture_output=True, text=True).stdout.strip()
+    m = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url) or re.match(r"^([^/\s]+)/([^/\s]+)$", url)
+    if not m:
+        raise SetupError("Couldn't tell which GitHub repo this is. Pass --repo OWNER/NAME.")
+    return m.group(1), m.group(2)
+
+
+# --- Steps -----------------------------------------------------------------------
+
+def enable_apis(cloud: Cloud):
+    step("Turning on Google Cloud services")
+    cloud.do("services", "enable", *APIS)
+    cloud.do("beta", "services", "identity", "create", "--service=iap.googleapis.com", check=False)
+
+
+def registries(cloud: Cloud, n: Names):
+    step("Image repositories")
+    for env in ENVS:
+        if not cloud.exists("artifacts", "repositories", "describe", n.registry(env), f"--location={n.region}"):
+            cloud.do("artifacts", "repositories", "create", n.registry(env), "--repository-format=docker",
+                     f"--location={n.region}", f"--description=School app images ({env})")
+
+
+def service_accounts(cloud: Cloud, n: Names, cfg: AppConfig):
+    step("Service accounts")
+    for env in ENVS:
+        for email, title in ((n.runtime_sa(env), f"{cfg.title} ({env})"),
+                             (n.deploy_sa(env), f"{cfg.title} deploys ({env})")):
+            if not cloud.exists("iam", "service-accounts", "describe", email):
+                cloud.do("iam", "service-accounts", "create", email.split("@")[0], f"--display-name={title}")
+
+
+def databases(cloud: Cloud, n: Names):
+    step("Databases (each copy reaches only its own)")
+    for env in ENVS:
+        if not cloud.exists("firestore", "databases", "describe", f"--database={n.database(env)}"):
+            extra = ["--delete-protection"] if env == "live" else []
+            cloud.do("firestore", "databases", "create", f"--database={n.database(env)}",
+                     f"--location={n.region}", "--type=firestore-native", *extra)
+        cloud.do("projects", "add-iam-policy-binding", n.project, f"--member=serviceAccount:{n.runtime_sa(env)}",
+                 "--role=roles/datastore.user",
+                 f"--condition=expression={n.database_condition(env)},title=only-{n.database(env)}",
+                 "--format=none")
+
+
+def secrets(cloud: Cloud, n: Names, cfg: AppConfig):
+    step("Secrets (values are set separately, with the secret command)")
+    wanted = [(n.secret(env, s), n.runtime_sa(env), "unset") for env in ENVS for s in cfg.secrets]
+    wanted.append((n.comment_secret(), n.deploy_sa("preview"), "none"))
+    for name, reader, first_value in wanted:
+        if not cloud.exists("secrets", "describe", name):
+            cloud.do("secrets", "create", name, "--replication-policy=automatic", "--data-file=-", stdin=first_value)
+        cloud.do("secrets", "add-iam-policy-binding", name, f"--member=serviceAccount:{reader}",
+                 "--role=roles/secretmanager.secretAccessor", "--format=none")
+
+
+def service_settings(n: Names, cfg: AppConfig, env: str) -> list[str]:
+    env_vars = {"APP_ENV": env, "IAP_AUDIENCE": n.audience(env), "FIRESTORE_DATABASE": n.database(env),
+                "GOOGLE_CLOUD_PROJECT": n.project}
+    flags = [f"--region={n.region}", f"--service-account={n.runtime_sa(env)}", "--iap",
+             "--set-env-vars=" + ",".join(f"{k}={v}" for k, v in env_vars.items()),
+             "--min-instances=0", f"--max-instances={10 if env == 'live' else 2}"]
+    if cfg.secrets:
+        flags.append("--set-secrets=" + ",".join(f"{s.upper()}={n.secret(env, s)}:latest" for s in cfg.secrets))
+    return flags
+
+
+def services(cloud: Cloud, n: Names, cfg: AppConfig):
+    step("Cloud Run services, behind Google sign-in (IAP)")
+    for env in ENVS:
+        svc = n.service(env)
+        if cloud.exists("run", "services", "describe", svc, f"--region={n.region}"):
+            cloud.do("run", "services", "update", svc, *service_settings(n, cfg, env))
+        else:
+            cloud.do("run", "deploy", svc, f"--image={PLACEHOLDER_IMAGE}", "--no-allow-unauthenticated",
+                     *service_settings(n, cfg, env))
+        cloud.do("run", "services", "add-iam-policy-binding", svc, f"--region={n.region}",
+                 f"--member=serviceAccount:{n.iap_agent()}", "--role=roles/run.invoker", "--format=none")
+
+
+def iap_members(cloud: Cloud, n: Names, env: str) -> set[str]:
+    policy = cloud.json("iap", "web", "get-iam-policy", f"--region={n.region}", "--resource-type=cloud-run",
+                        f"--service={n.service(env)}") or {}
+    members = set()
+    for b in policy.get("bindings", []):
+        if b.get("role") == "roles/iap.httpsResourceAccessor" and not b.get("condition"):
+            members.update(b.get("members", []))
+    return members
+
+
+def access(cloud: Cloud, n: Names, cfg: AppConfig):
+    step("Who can open the app (from app.yaml)")
+    for env, wanted in (("live", cfg.access), ("preview", cfg.preview_access)):
+        have = iap_members(cloud, n, env)
+        target = [f"--region={n.region}", "--resource-type=cloud-run", f"--service={n.service(env)}",
+                  "--role=roles/iap.httpsResourceAccessor", "--condition=None", "--format=none"]
+        for member in sorted(set(wanted) - have):
+            cloud.do("iap", "web", "add-iam-policy-binding", f"--member={member}", *target)
+        for member in sorted(have - set(wanted)):
+            cloud.do("iap", "web", "remove-iam-policy-binding", f"--member={member}", *target)
+        say(f"  {env}: {', '.join(wanted) or 'nobody'}")
+
+
+def deployers(cloud: Cloud, n: Names):
+    step("Deploy accounts (each can reach only its own copy)")
+    for env in ENVS:
+        member = f"--member=serviceAccount:{n.deploy_sa(env)}"
+        cloud.do("run", "services", "add-iam-policy-binding", n.service(env), f"--region={n.region}", member,
+                 "--role=roles/run.developer", "--format=none")
+        cloud.do("iam", "service-accounts", "add-iam-policy-binding", n.runtime_sa(env), member,
+                 "--role=roles/iam.serviceAccountUser", "--format=none")
+        cloud.do("artifacts", "repositories", "add-iam-policy-binding", n.registry(env), f"--location={n.region}",
+                 member, "--role=roles/artifactregistry.writer", "--format=none")
+        cloud.do("projects", "add-iam-policy-binding", n.project, member, "--role=roles/logging.logWriter",
+                 "--condition=None", "--format=none")
+
+
+def connect_github(cloud: Cloud, owner: str, repo: str, assume_yes: bool):
+    step("GitHub connection")
+    url = f"https://console.cloud.google.com/cloud-build/triggers;region=global/connect?project={cloud.project}"
+    say(f"  Cloud Build needs to be connected to {owner}/{repo}. If it isn't yet:")
+    say(f"  1. Open {url}")
+    say("  2. Choose GitHub (Cloud Build GitHub App), sign in, and install it on this one repo.")
+    say("  3. Tick the repo and choose Connect. Skip creating a trigger there; this script does it.")
+    if not assume_yes:
+        input("  Press Enter once it's connected (or if it already was)... ")
+
+
+def triggers(cloud: Cloud, n: Names, owner: str, repo: str):
+    step("Build triggers")
+    subs = f"--substitutions=_APP={n.app},_REGION={n.region}"
+    for env in ENVS:
+        name = n.trigger(env)
+        if cloud.exists("builds", "triggers", "describe", name):
+            cloud.do("builds", "triggers", "delete", name)
+        when = (["--branch-pattern=^main$"] if env == "live" else
+                ["--pull-request-pattern=^main$", "--comment-control=COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY"])
+        config = "deploy/cloudbuild-prod.yaml" if env == "live" else "deploy/cloudbuild-preview.yaml"
+        cloud.do("builds", "triggers", "create", "github", f"--name={name}", f"--repo-owner={owner}",
+                 f"--repo-name={repo}", *when, f"--build-config={config}",
+                 f"--service-account=projects/{n.project}/serviceAccounts/{n.deploy_sa(env)}",
+                 subs, "--include-logs-with-status")
+
+
+# --- Commands --------------------------------------------------------------------
+
+def cmd_school(cloud: Cloud, args):
+    say(f"Setting up project {cloud.project} for school apps.")
+    enable_apis(cloud)
+    code, parent = cloud.query("projects", "describe", cloud.project, "--format=value(parent.type)")
+    if code == 0 and parent.strip() != "organization":
+        say("\n  Note: this project isn't in a Google Workspace organization. Sign-in still works, but IAP's")
+        say("  OAuth client has to be set up once in the console first (Security > Identity-Aware Proxy).")
+    say("\nDone. Next, from an app's repo folder: python3 scripts/setup.py app")
+    say("Tip: set a budget alert in Billing > Budgets & alerts so a surprise bill can't happen.")
+
+
+def setup_names(cloud: Cloud, cfg: AppConfig, args) -> Names:
+    return Names(app=cfg.name, project=cloud.project, number=project_number(cloud, args.project_number),
+                 region=cfg.region)
+
+
+def cmd_app(cloud: Cloud, args):
+    cfg = AppConfig.load()
+    left = cfg.placeholders()
+    if left and not args.dry_run:
+        raise SetupError("app.yaml still has the template's example addresses: " + ", ".join(left) +
+                         ". Change them to your school's, then run this again.")
+    roles_text = (ROOT / "roles.yaml").read_text()
+    if "school.org" in roles_text and not args.dry_run:
+        raise SetupError("roles.yaml still mentions school.org. Change it to your school's domain and groups.")
+    owner, repo = github_repo(args.repo)
+    n = setup_names(cloud, cfg, args)
+    say(f"Setting up {cfg.title} ({cfg.name}) from {owner}/{repo} in {n.project}, {n.region}.")
+    enable_apis(cloud)
+    registries(cloud, n)
+    service_accounts(cloud, n, cfg)
+    databases(cloud, n)
+    secrets(cloud, n, cfg)
+    services(cloud, n, cfg)
+    access(cloud, n, cfg)
+    deployers(cloud, n)
+    connect_github(cloud, owner, repo, args.yes)
+    triggers(cloud, n, owner, repo)
+    step("First deploy of the live app")
+    cloud.do("builds", "triggers", "run", n.trigger("live"), "--branch=main", check=False)
+    next_steps(n, cfg, roles_text)
+
+
+def next_steps(n: Names, cfg: AppConfig, roles_text: str):
+    say("\nAlmost done. Still to do, once:")
+    if "groups:" in roles_text:
+        say("  - roles.yaml names Google Groups. In the Google Admin console, give these accounts the")
+        say("    Groups Reader admin role so the app can check membership:")
+        for env in ENVS:
+            say(f"      {n.runtime_sa(env)}")
+    for s in cfg.secrets:
+        say(f"  - Set the secret {s}: python3 scripts/setup.py secret {s}")
+    say("  - Optional: let previews comment their link on pull requests with a fine-grained GitHub token")
+    say("    (this repo only, Pull requests: read and write): python3 scripts/setup.py secret github-comment-token")
+    say("  - Put your IT person or team in .github/CODEOWNERS, and turn on the branch rules in docs/GITHUB.md.")
+    say("  - When the first build finishes, run: python3 scripts/setup.py check")
+
+
+def cmd_access(cloud: Cloud, args):
+    cfg = AppConfig.load()
+    access(cloud, setup_names(cloud, cfg, args), cfg)
+
+
+def cmd_secret(cloud: Cloud, args):
+    cfg = AppConfig.load()
+    n = setup_names(cloud, cfg, args)
+    if args.name == "github-comment-token":
+        targets = [n.comment_secret()]
+    elif args.name in cfg.secrets:
+        envs = {"live": ["live"], "preview": ["preview"], "both": list(ENVS)}[args.which]
+        targets = [n.secret(env, args.name) for env in envs]
+    else:
+        raise SetupError(f"{args.name} isn't in app.yaml's secrets. Add it there (by pull request) first.")
+    value = args.value if args.value is not None else getpass.getpass(f"Value for {args.name} (hidden): ")
+    if not value:
+        raise SetupError("No value given; nothing changed.")
+    for name in targets:
+        cloud.do("secrets", "versions", "add", name, "--data-file=-", stdin=value)
+    if args.name != "github-comment-token" and args.which in ("live", "both"):
+        say("  Restarting the live app so it reads the new value.")
+        cloud.do("run", "services", "update", n.service("live"), f"--region={n.region}",
+                 "--update-labels=secret-changed=yes", check=False)
+    say("Saved. The value never appears in GitHub or in build logs.")
+
+
+def http_status(url: str) -> int:
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k): return None
+    try:
+        request = urllib.request.Request(url, headers={"Accept": "text/html"})
+        return urllib.request.build_opener(NoRedirect).open(request, timeout=15).status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except OSError:
+        return 0
+
+
+def cmd_check(cloud: Cloud, args) -> int:
+    cfg = AppConfig.load()
+    n = setup_names(cloud, cfg, args)
+    problems = []
+
+    def result(ok: bool, what: str, fix: str = ""):
+        print(f"  {'ok ' if ok else 'NO '} {what}")
+        if not ok:
+            problems.append(f"{what}: {fix}" if fix else what)
+
+    for env in ENVS:
+        step(f"{env} copy")
+        svc = cloud.json("run", "services", "describe", n.service(env), f"--region={n.region}")
+        result(bool(svc), f"service {n.service(env)} exists", "run: python3 scripts/setup.py app")
+        if not svc:
+            continue
+        iap_flag = svc.get("metadata", {}).get("annotations", {}).get("run.googleapis.com/iap-enabled")
+        if iap_flag is not None:
+            result(iap_flag == "true", "Google sign-in (IAP) is on", "run: python3 scripts/setup.py app")
+        spec = svc.get("spec", {}).get("template", {}).get("spec", {})
+        result(spec.get("serviceAccountName") == n.runtime_sa(env), f"runs as {n.runtime_sa(env)}")
+        image = (spec.get("containers") or [{}])[0].get("image", "")
+        if env == "live":
+            result(PLACEHOLDER_IMAGE not in image, "the app (not the placeholder) is deployed",
+                   f"check Cloud Build history for {n.trigger(env)}")
+        url = svc.get("status", {}).get("url")
+        if url:
+            code = http_status(url)
+            result(code in (302, 401), f"strangers are sent to sign in ({url} answered {code})",
+                   "IAP may not be in front of the service")
+        result(cloud.exists("firestore", "databases", "describe", f"--database={n.database(env)}"),
+               f"database {n.database(env)} exists")
+        result(cloud.exists("builds", "triggers", "describe", n.trigger(env)), f"trigger {n.trigger(env)} exists",
+               "connect GitHub to Cloud Build, then run setup.py app")
+        have = iap_members(cloud, n, env)
+        wanted = set(cfg.access if env == "live" else cfg.preview_access)
+        result(have == wanted, "who can open it matches app.yaml", "run: python3 scripts/setup.py access")
+    step("This repo")
+    owners = (ROOT / ".github" / "CODEOWNERS")
+    owner, _ = github_repo(args.repo)
+    names_upstream = owners.exists() and "@hudson-harpertech" in owners.read_text() and owner != "hudson-harpertech"
+    result(not names_upstream, "CODEOWNERS names your own IT person or team", "edit .github/CODEOWNERS")
+    print()
+    if problems:
+        print(f"{len(problems)} thing(s) to fix:")
+        for p in problems:
+            print(f"  - {p}")
+        return 1
+    print("Everything checked is in place.")
+    return 0
+
+
+def cmd_remove(cloud: Cloud, args):
+    cfg = AppConfig.load()
+    n = setup_names(cloud, cfg, args)
+    say(f"This takes {cfg.title} offline: it deletes both build triggers and both services.")
+    say("Its databases, secrets and service accounts are kept, so nothing is lost.")
+    if not args.yes and input(f"Type the app's name ({cfg.name}) to go ahead: ").strip() != cfg.name:
+        raise SetupError("Name didn't match; nothing changed.")
+    for env in ENVS:
+        cloud.do("builds", "triggers", "delete", n.trigger(env), check=False)
+        cloud.do("run", "services", "delete", n.service(env), f"--region={n.region}", check=False)
+    say("\nRemoved. To delete its data too, delete these in the console when you're sure:")
+    for env in ENVS:
+        say(f"  database {n.database(env)}, service accounts {n.runtime_sa(env)} and {n.deploy_sa(env)}")
+    for s in cfg.secrets:
+        say(f"  secrets {n.secret('live', s)} and {n.secret('preview', s)}")
+
+
+COMMANDS = {"school": cmd_school, "app": cmd_app, "access": cmd_access, "secret": cmd_secret,
+            "check": cmd_check, "remove": cmd_remove}
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("command", choices=COMMANDS)
+    parser.add_argument("name", nargs="?", help="secret name, for the secret command")
+    parser.add_argument("--project", help="Google Cloud project ID (default: gcloud's current project)")
+    parser.add_argument("--project-number", help=argparse.SUPPRESS)
+    parser.add_argument("--repo", help="GitHub repo as OWNER/NAME (default: this folder's origin)")
+    parser.add_argument("--which", choices=["live", "preview", "both"], default="both",
+                        help="secret: which copy gets the value (default both)")
+    parser.add_argument("--value", help=argparse.SUPPRESS)
+    parser.add_argument("--dry-run", action="store_true", help="print the commands without running them")
+    parser.add_argument("--yes", action="store_true", help="don't stop to ask")
+    args = parser.parse_args(argv)
+    if args.command == "secret" and not args.name:
+        parser.error("secret needs a NAME")
+    try:
+        cloud = Cloud(current_project(args.project), dry_run=args.dry_run)
+        if args.dry_run and not args.project_number:
+            args.project_number = "PROJECT_NUMBER"
+        result = COMMANDS[args.command](cloud, args)
+        return result if isinstance(result, int) else 0
+    except SetupError as e:
+        print(f"\n{e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

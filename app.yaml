@@ -1,0 +1,30 @@
+# About this app. IT approves every change to this file (see .github/CODEOWNERS).
+# The setup script reads it to create the app's services, data and access.
+
+# Short name: 3-22 lowercase letters, digits or hyphens. It names the app's
+# Cloud Run services, service accounts, database and secrets, so it can't
+# change after setup.
+name: hello-school
+
+title: Hello, school          # what people see at the top of the page
+owner: owner@school.org       # the person responsible for this app
+region: us-west1              # Google Cloud region for the app and its data
+
+# Does the app store anything about students? If so, IT reviews it before
+# launch and by review_by each year.
+student_data: false
+review_by: 2027-06-30
+
+# Who can open the live app. "group:" for a Google Group, "user:" for one
+# person. Roles inside the app come from roles.yaml.
+access:
+  - group:staff@school.org
+
+# Who can open previews of pull requests: usually the owner and IT.
+preview_access:
+  - user:owner@school.org
+
+# Secrets the app needs, by name only (lowercase, digits, underscores). IT
+# sets each value with: python3 scripts/setup.py secret NAME
+# The app reads it from an environment variable of the same name in capitals.
+secrets: []

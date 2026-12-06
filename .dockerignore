@@ -1,0 +1,15 @@
+.git
+.github
+.devcontainer
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/*.egg-info
+.venv
+venv
+.env
+deploy
+docs
+scripts
+tests
+platform/tests

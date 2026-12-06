@@ -37,11 +37,13 @@ def settings():
     ...
 ```
 
-Install a tagged version in the app's `requirements.txt`:
+Apps made from the template install it from their own `platform/` folder
+(`./platform[flask]` in `requirements.txt`). That folder is kept in step
+with the template's releases by the "Template updates" workflow, which opens
+a pull request when there's a new one.
 
-```
-school-apps[flask] @ git+https://github.com/hudson-harpertech/google-school-apps-template@v0.1.0#subdirectory=platform
-```
+It also refuses changes (POST and the like) coming from another site, and
+adds security headers that keep the app out of other sites' frames.
 
 ## Settings
 

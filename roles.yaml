@@ -1,0 +1,19 @@
+# Who can do what inside this app. IT approves every change to this file.
+#
+# app.yaml's "access" decides who can open the app at all. This file decides
+# what they can do once they're in. Name people under "users" and Google
+# Groups under "groups". Someone can hold several roles.
+
+domain: school.org            # only accounts from your school's domain
+
+# Anyone let in who matches no role below gets this one.
+default_role: viewer
+
+roles:
+  admin:                      # can change the app's settings
+    users:
+      - owner@school.org
+  editor:                     # can post announcements
+    groups:
+      - staff@school.org
+  viewer: {}                  # can read

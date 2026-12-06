@@ -1,36 +1,59 @@
 # Google School Apps Template
 
-A free, MIT-licensed way for a school to host its own small web apps on
-Google Cloud Run, where teachers and staff change their apps by asking
-Claude, and the school's IT stays in charge of who can sign in and what each
-app can reach.
+A free, MIT-licensed starting point for a school to host its own small web
+apps on Google Cloud Run. Teachers and staff change their apps by asking
+Claude; IT stays in charge of who can sign in and what each app can reach.
 
-**Status: early development.** Nothing here is ready to deploy yet.
+**Status: early.** The pieces are here but haven't been run against a real
+school's Google Cloud yet. Try it in a test project first.
 
-## The idea
+## How it works
 
-- **Set up once.** IT runs one script in Google Cloud Shell. It turns on
-  what's needed in the school's Google Cloud project and connects the app's
-  GitHub repo.
-- **Changed through pull requests.** An app's owner asks Claude for a
-  change. Claude opens a pull request, tests run, and a preview copy of the
-  app is deployed for the owner to check. Merging deploys it for everyone.
+```
+ app owner ──asks──▶ Claude ──pull request──▶ GitHub ──tests──┐
+                                                               ▼
+           preview copy (own data) ◀── Cloud Build ◀── PR opened
+           live app                ◀── Cloud Build ◀── merged to main
+                     ▲
+ staff, students ──Google sign-in (IAP)
+```
+
+- **Set up once.** IT runs one script in Google Cloud Shell. It creates the
+  app's services, databases, secrets and build triggers.
+- **Changed through pull requests.** Each pull request gets a preview copy
+  with its own data; merging updates the live app.
 - **Claude only works in GitHub.** It never holds Google Cloud access. The
   worst a confused prompt can do is open a pull request that tests or IT stop.
-- **Everyone signs in with Google** through Identity-Aware Proxy (IAP).
-  Each app checks roles from a `roles.yaml` that only IT can approve changes
-  to.
-- **Each app keeps its own data.** Preview and live copies have separate
-  service accounts, databases and secrets, so an unreviewed change can't
-  touch real data.
+- **Everyone signs in with Google.** Each app checks roles from a
+  `roles.yaml` that only IT can approve changes to.
+- **Each copy keeps its own data.** Live and preview run as separate service
+  accounts with separate databases, secrets and deploy accounts.
 
-## What's here so far
+## Start an app
 
-| Folder | What it is |
-| --- | --- |
-| [`platform/`](platform/) | `school-apps`, the sign-in and roles library every app uses |
+1. On GitHub, choose **Use this template** to make your app's repo.
+2. Follow [docs/SETUP.md](docs/SETUP.md) (IT, about 30 minutes).
+3. Give the app's owner [docs/OWNERS.md](docs/OWNERS.md).
 
-Coming next: the template app, the setup script, and the GitHub guardrails.
+The example app is an announcements board: everyone with access can read,
+staff can post, and the owner can delete. Replace it with your own.
+
+## What's here
+
+| Path | What it is | Who changes it |
+| --- | --- | --- |
+| `app/`, `tests/` | The app | Owner, through Claude |
+| `app.yaml` | Name, owner, who can open it, secrets | IT approves |
+| `roles.yaml` | Roles inside the app | IT approves |
+| `platform/` | `school-apps`, the sign-in and roles library | Template |
+| `scripts/setup.py` | Sets up and looks after the app in Google Cloud | Template |
+| `deploy/` | Cloud Build steps for previews and the live app | Template |
+| `.github/` | Tests, code owners, branch rules, updates | Template, IT |
+
+Files marked "Template" come from this repo; a monthly workflow opens a pull
+request in each school's copy when they have a new release.
+
+More: [SECURITY.md](SECURITY.md) · [docs/GITHUB.md](docs/GITHUB.md)
 
 ## License
 

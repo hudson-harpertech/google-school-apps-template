@@ -9,17 +9,30 @@ permissions:
   contents: read
 
 jobs:
-  platform:
+  app:
+    name: App
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: platform
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: platform/pyproject.toml
-      - run: pip install -e ".[test]"
-      - run: python -m pytest -q
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q tests
+        env: { SIGN_IN: dev, DEV_USER: test@example.org, STORE: memory }
+
+  platform:
+    name: Sign-in library and setup script
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -e "platform[test]" PyYAML
+      - run: python -m pytest -q platform/tests
+      - run: python -m pytest -q scripts/tests
+      - name: Build files parse
+        run: python -c "import yaml,sys; [yaml.safe_load(open(f)) for f in sys.argv[1:]]" deploy/*.yaml app.yaml roles.yaml
