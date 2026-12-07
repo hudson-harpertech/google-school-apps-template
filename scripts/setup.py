@@ -144,6 +144,7 @@ class Names:
 # service is switched on or an account is created. Waiting and retrying fixes them.
 TRANSIENT = ("concurrent policy changes", "did not match the current policy's etag")
 RETRY_WAITS = (5, 15, 30, 60)
+SERVICE_ACCOUNT_IN_ERROR = re.compile(r"service account|@[a-z0-9-]+\.iam\.gserviceaccount\.com\b")
 
 
 class Cloud:
@@ -200,7 +201,7 @@ class Cloud:
         if any(t in err for t in TRANSIENT):
             return True
         # A service account made a moment ago can take a few seconds to show up.
-        return "does not exist" in err and ("service account" in err or "gserviceaccount.com" in err)
+        return "does not exist" in err and bool(SERVICE_ACCOUNT_IN_ERROR.search(err))
 
 
 def say(text=""): print(text)

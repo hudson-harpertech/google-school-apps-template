@@ -260,6 +260,8 @@ def test_permission_clashes_are_retried(monkeypatch):
     cloud = setup.Cloud("p")
     assert cloud.do("projects", "add-iam-policy-binding", "p", "--member=user:a@b.edu", "--role=r") == 0
     assert len(calls) == 3 and waits == [5, 15]
+    assert setup.Cloud._transient(["add-iam-policy-binding"],
+                                  "ERROR: Service account a-live@p.iam.gserviceaccount.com does not exist.")
 
 
 def test_real_errors_are_not_retried(monkeypatch):
