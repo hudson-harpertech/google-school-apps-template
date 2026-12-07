@@ -61,6 +61,29 @@ class SetupError(Exception):
     pass
 
 
+def plain_text(value, limit: int = 200) -> str:
+    """One line of text from app.yaml, safe to print: no control characters
+    (which could rewrite the terminal) and not too long."""
+    text = "".join(ch for ch in str(value or "") if ch.isprintable())
+    return " ".join(text.split())[:limit]
+
+
+def secret_entry(entry, about: dict) -> str:
+    """A secret in app.yaml is a name, or a name with what it's for and how to get it:
+         - name: slack_bot_token
+           for: Slack messages when tasks are assigned
+           how: docs/DOCKET.md, "Slack"
+    """
+    if isinstance(entry, dict):
+        unknown = set(entry) - {"name", "for", "how"}
+        if unknown:
+            raise SetupError(f"app.yaml: a secret can have name, for and how, not {', '.join(sorted(unknown))}.")
+        name = str(entry.get("name", ""))
+        about[name] = (plain_text(entry.get("for")), plain_text(entry.get("how")))
+        return name
+    return str(entry)
+
+
 # --- The app's description -------------------------------------------------------
 
 @dataclass
@@ -73,6 +96,7 @@ class AppConfig:
     preview_access: list[str]
     secrets: list[str] = field(default_factory=list)     # every secret the app reads, generated ones too
     generated: list[str] = field(default_factory=list)   # filled with a random key by setup
+    about: dict[str, tuple[str, str]] = field(default_factory=dict)  # name: (what it's for, where the steps are)
     student_data: bool = False
     apis: list[str] = field(default_factory=list)
 
@@ -97,7 +121,9 @@ class AppConfig:
                                  "user:someone@school.org.")
         if not access:
             raise SetupError("app.yaml: access must name at least one group or person.")
-        secrets, generated = data.get("secrets") or [], data.get("generated_secrets") or []
+        about: dict[str, tuple[str, str]] = {}
+        secrets = [secret_entry(e, about) for e in data.get("secrets") or []]
+        generated = [secret_entry(e, about) for e in data.get("generated_secrets") or []]
         for s in secrets + generated:
             if not SECRET.match(str(s)):
                 raise SetupError(f"app.yaml: secret name {s!r} must be lowercase letters, digits or _.")
@@ -109,8 +135,16 @@ class AppConfig:
                 raise SetupError(f"app.yaml: {a!r} should be a Google API name, like calendar-json.googleapis.com.")
         return cls(name=name, title=str(data.get("title") or name), owner=str(data["owner"]),
                    region=str(data["region"]), access=list(access), preview_access=list(preview),
-                   secrets=list(secrets) + list(generated), generated=list(generated),
+                   secrets=list(secrets) + list(generated), generated=list(generated), about=about,
                    student_data=bool(data.get("student_data")), apis=list(apis))
+
+    def explain(self, name: str) -> list[str]:
+        """Plain lines saying what a secret is for and where the steps to get it are."""
+        what, how = self.about.get(name, ("", ""))
+        lines = [f"For: {what}"] if what else []
+        if how:
+            lines.append(f"How to get it: {how}")
+        return lines
 
     def placeholders(self) -> list[str]:
         """Template values that haven't been changed to the school's own."""
@@ -580,7 +614,10 @@ def next_steps(n: Names, cfg: AppConfig, roles_text: str, cloud: Cloud | None = 
         manual = [s for s in manual if secret_value(cloud, n.secret("live", s)) in (None, "unset")]
     say("\nOptional, when you turn on what they're for (the app works without them):")
     for s in manual:
-        say(f"  - python3 scripts/setup.py secret {s}")
+        say(f"  - {s}")
+        for line in cfg.explain(s):
+            say(f"      {line}")
+        say(f"      Then: python3 scripts/setup.py secret {s}")
     say("  - Let previews comment their link on pull requests, with a fine-grained GitHub token")
     say("    (this repo only, Pull requests: read and write): python3 scripts/setup.py secret github-comment-token")
     say("  - If you haven't yet: put your IT person or team in .github/CODEOWNERS and turn on the branch")
@@ -604,6 +641,8 @@ def cmd_secret(cloud: Cloud, args):
         targets = [n.secret(env, args.name) for env in envs]
     else:
         raise SetupError(f"{args.name} isn't in app.yaml's secrets. Add it there (by pull request) first.")
+    for line in ([] if args.name == "github-comment-token" else cfg.explain(args.name)):
+        say(f"  {line}")
     # Typed at a hidden prompt, never on the command line, so it stays out of shell history.
     value = getpass.getpass(f"Value for {args.name} (hidden): ")
     if not value:
