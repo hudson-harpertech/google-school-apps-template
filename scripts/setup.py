@@ -28,6 +28,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -139,6 +140,12 @@ class Names:
 
 # --- Talking to gcloud -----------------------------------------------------------
 
+# Errors Google gives while it's still catching up, for example just after a
+# service is switched on or an account is created. Waiting and retrying fixes them.
+TRANSIENT = ("concurrent policy changes", "did not match the current policy's etag")
+RETRY_WAITS = (5, 15, 30, 60)
+
+
 class Cloud:
     """Runs gcloud. query() only reads; do() changes things and is skipped in a dry run."""
 
@@ -173,9 +180,27 @@ class Cloud:
         if p.returncode != 0 and "--iap" in args and "unrecognized arguments" in p.stderr:
             # Older gcloud has IAP-on-Cloud-Run only under beta.
             p = subprocess.run(["gcloud", "beta", *cmd[1:]], input=stdin, text=True, capture_output=True)
+        for wait in RETRY_WAITS:
+            if p.returncode == 0 or not self._transient(args, p.stderr):
+                break
+            print(f"    Google is still catching up; trying again in {wait} seconds...")
+            time.sleep(wait)
+            p = subprocess.run(cmd, input=stdin, text=True, capture_output=True)
         if p.returncode != 0 and check:
             raise SetupError(f"This failed:\n  {shown}\n{p.stderr.strip()}")
         return p.returncode
+
+    @staticmethod
+    def _transient(args, stderr: str) -> bool:
+        """Only permission changes are retried, and only for errors that mean
+        "not yet", so a real mistake still stops the script straight away."""
+        err = stderr.lower()
+        if "add-iam-policy-binding" not in args and "remove-iam-policy-binding" not in args:
+            return False
+        if any(t in err for t in TRANSIENT):
+            return True
+        # A service account made a moment ago can take a few seconds to show up.
+        return "does not exist" in err and ("service account" in err or "gserviceaccount.com" in err)
 
 
 def say(text=""): print(text)

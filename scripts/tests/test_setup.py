@@ -241,3 +241,43 @@ def test_roles_placeholders():
     assert setup.roles_placeholders("domain: school.org\nroles:\n  admin:\n    users: [a@school.org]\n") == \
         ["a@school.org", "school.org"]
     assert setup.roles_placeholders("domain: myschool.org\nroles:\n  admin:\n    users: [a@myschool.org]\n") == []
+
+
+def test_permission_clashes_are_retried(monkeypatch):
+    results = [Fake(returncode=1), Fake(returncode=1), Fake()]
+    errors = ["ERROR: There were concurrent policy changes. Please retry the whole read-modify-write",
+              "ERROR: The request's ETag did not match the current policy's ETag", ""]
+    calls, waits = [], []
+
+    def run(cmd, input=None, text=True, capture_output=True):
+        calls.append(cmd)
+        r = results[len(calls) - 1]
+        r.stderr = errors[len(calls) - 1]
+        return r
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    monkeypatch.setattr(setup.time, "sleep", waits.append)
+    cloud = setup.Cloud("p")
+    assert cloud.do("projects", "add-iam-policy-binding", "p", "--member=user:a@b.edu", "--role=r") == 0
+    assert len(calls) == 3 and waits == [5, 15]
+
+
+def test_real_errors_are_not_retried(monkeypatch):
+    calls = []
+
+    def run(cmd, input=None, text=True, capture_output=True):
+        calls.append(cmd)
+        r = Fake(returncode=1)
+        r.stderr = "ERROR: Group staff@example.edu does not exist."
+        return r
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    monkeypatch.setattr(setup.time, "sleep", lambda s: None)
+    with pytest.raises(setup.SetupError, match="does not exist"):
+        setup.Cloud("p").do("projects", "add-iam-policy-binding", "p", "--member=group:staff@example.edu")
+    assert len(calls) == 1
+    # Other commands are never retried, even with a clash message.
+    calls.clear()
+    with pytest.raises(setup.SetupError):
+        setup.Cloud("p").do("run", "deploy", "x")
+    assert len(calls) == 1
