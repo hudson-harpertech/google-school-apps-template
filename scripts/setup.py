@@ -23,7 +23,9 @@ merge to main) and NAME-pdeploy (preview only, used for pull requests).
 from __future__ import annotations
 
 import argparse
+import base64
 import getpass
+import os
 import json
 import re
 import subprocess
@@ -69,7 +71,8 @@ class AppConfig:
     region: str
     access: list[str]
     preview_access: list[str]
-    secrets: list[str] = field(default_factory=list)
+    secrets: list[str] = field(default_factory=list)     # every secret the app reads, generated ones too
+    generated: list[str] = field(default_factory=list)   # filled with a random key by setup
     student_data: bool = False
     apis: list[str] = field(default_factory=list)
 
@@ -94,17 +97,20 @@ class AppConfig:
                                  "user:someone@school.org.")
         if not access:
             raise SetupError("app.yaml: access must name at least one group or person.")
-        secrets = data.get("secrets") or []
-        for s in secrets:
+        secrets, generated = data.get("secrets") or [], data.get("generated_secrets") or []
+        for s in secrets + generated:
             if not SECRET.match(str(s)):
                 raise SetupError(f"app.yaml: secret name {s!r} must be lowercase letters, digits or _.")
+        if set(secrets) & set(generated):
+            raise SetupError("app.yaml: a secret can be under secrets or generated_secrets, not both.")
         apis = data.get("apis") or []
         for a in apis:
             if not API.match(str(a)):
                 raise SetupError(f"app.yaml: {a!r} should be a Google API name, like calendar-json.googleapis.com.")
         return cls(name=name, title=str(data.get("title") or name), owner=str(data["owner"]),
                    region=str(data["region"]), access=list(access), preview_access=list(preview),
-                   secrets=list(secrets), student_data=bool(data.get("student_data")), apis=list(apis))
+                   secrets=list(secrets) + list(generated), generated=list(generated),
+                   student_data=bool(data.get("student_data")), apis=list(apis))
 
     def placeholders(self) -> list[str]:
         """Template values that haven't been changed to the school's own."""
@@ -324,13 +330,29 @@ def databases(cloud: Cloud, n: Names):
         cloud.do("firestore", "backups", "schedules", "create", live, "--recurrence=daily", "--retention=14d")
 
 
+def random_key() -> str:
+    """32 random bytes, base64: for keys nobody needs to know or type."""
+    return base64.b64encode(os.urandom(32)).decode()
+
+
+def secret_value(cloud: Cloud, name: str) -> str | None:
+    """A secret's current value, used only to tell whether it's still unset. Never printed."""
+    code, out = cloud.query("secrets", "versions", "access", "latest", f"--secret={name}")
+    return out.strip() if code == 0 else None
+
+
 def secrets(cloud: Cloud, n: Names, cfg: AppConfig):
     step("Secrets (values are set separately, with the secret command)")
-    wanted = [(n.secret(env, s), n.runtime_sa(env), "unset") for env in ENVS for s in cfg.secrets]
-    wanted.append((n.comment_secret(), n.deploy_sa("preview"), "none"))
-    for name, reader, first_value in wanted:
+    wanted = [(n.secret(env, s), n.runtime_sa(env), s in cfg.generated) for env in ENVS for s in cfg.secrets]
+    wanted.append((n.comment_secret(), n.deploy_sa("preview"), False))
+    for name, reader, generate in wanted:
+        placeholder = "none" if name == n.comment_secret() else "unset"
         if not cloud.exists("secrets", "describe", name):
-            cloud.do("secrets", "create", name, "--replication-policy=automatic", "--data-file=-", stdin=first_value)
+            # Generated keys get their own random value, different for live and preview.
+            cloud.do("secrets", "create", name, "--replication-policy=automatic", "--data-file=-",
+                     stdin=random_key() if generate else placeholder)
+        elif generate and secret_value(cloud, name) == "unset":
+            cloud.do("secrets", "versions", "add", name, "--data-file=-", stdin=random_key())
         cloud.do("secrets", "add-iam-policy-binding", name, f"--member=serviceAccount:{reader}",
                  "--role=roles/secretmanager.secretAccessor", "--format=none")
 
@@ -531,22 +553,39 @@ def cmd_app(cloud: Cloud, args):
     triggers(cloud, n, owner, repo)
     step("First deploy of the live app")
     cloud.do("builds", "triggers", "run", n.trigger("live"), "--branch=main", check=False)
-    next_steps(n, cfg, roles_text)
+    next_steps(n, cfg, roles_text, cloud)
 
 
-def next_steps(n: Names, cfg: AppConfig, roles_text: str):
-    say("\nAlmost done. Still to do, once:")
-    if "groups:" in roles_text:
-        say("  - roles.yaml names Google Groups. In the Google Admin console, give these accounts the")
-        say("    Groups Reader admin role so the app can check membership:")
-        for env in ENVS:
-            say(f"      {n.runtime_sa(env)}")
-    for s in cfg.secrets:
-        say(f"  - Set the secret {s}: python3 scripts/setup.py secret {s}")
-    say("  - Optional: let previews comment their link on pull requests with a fine-grained GitHub token")
-    say("    (this repo only, Pull requests: read and write): python3 scripts/setup.py secret github-comment-token")
-    say("  - Put your IT person or team in .github/CODEOWNERS, and turn on the branch rules in docs/GITHUB.md.")
+def roles_groups(roles_text: str) -> list[str]:
+    """Google Groups that roles.yaml actually names (comments don't count)."""
+    data = yaml.safe_load(roles_text) or {}
+    found = list((data.get("guests") or {}).get("groups") or [])
+    for rule in (data.get("roles") or {}).values():
+        found += (rule or {}).get("groups") or []
+    return found
+
+
+def next_steps(n: Names, cfg: AppConfig, roles_text: str, cloud: Cloud | None = None):
+    say("\nAlmost done.")
+    say("\nNeeded:")
     say("  - When the first build finishes, run: python3 scripts/setup.py check")
+    reason = ("roles.yaml names Google Groups" if roles_groups(roles_text)
+              else "If the app uses Google Groups (for example for teams)")
+    say(f"  - {reason}: in the Google Admin console (admin.google.com > Account > Admin roles >")
+    say("    Groups Reader > Assign service accounts), add these two so the app can check membership:")
+    for env in ENVS:
+        say(f"      {n.runtime_sa(env)}")
+    manual = [s for s in cfg.secrets if s not in cfg.generated]
+    if cloud is not None and not cloud.dry_run:
+        manual = [s for s in manual if secret_value(cloud, n.secret("live", s)) in (None, "unset")]
+    say("\nOptional, when you want them:")
+    for s in manual:
+        say(f"  - Secret {s} (the app works without it until you turn on what it's for): "
+            f"python3 scripts/setup.py secret {s}")
+    say("  - Let previews comment their link on pull requests, with a fine-grained GitHub token")
+    say("    (this repo only, Pull requests: read and write): python3 scripts/setup.py secret github-comment-token")
+    say("  - If you haven't yet: put your IT person or team in .github/CODEOWNERS and turn on the branch")
+    say("    rules in docs/GITHUB.md.")
 
 
 def cmd_access(cloud: Cloud, args):
