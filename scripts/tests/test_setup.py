@@ -22,7 +22,7 @@ GOOD = {"name": "hello-school", "title": "Hello", "owner": "it@example.edu", "re
 @pytest.mark.parametrize("change", [
     {"name": "Hello"}, {"name": "ab"}, {"name": "a" * 23}, {"name": "hello--school"}, {"name": "hello-"},
     {"access": []}, {"access": ["staff@example.edu"]}, {"access": ["group:staff"]},
-    {"secrets": ["API-KEY"]}, {"owner": ""},
+    {"secrets": ["API-KEY"]}, {"owner": ""}, {"preview_access": ["domain:example.edu"]}, {"access": ["domain:"]},
 ])
 def test_bad_app_yaml_is_rejected(change):
     with pytest.raises(setup.SetupError):
@@ -374,3 +374,9 @@ def test_setup_says_how_to_open_the_app(capsys):
     assert "How people open Hello:\n  https://hello-1.us-west1.run.app" in out
     setup.next_steps(n, cfg, "domain: a.edu\n")  # before the first deploy: say where to find it
     assert "gcloud run services describe hello --region us-west1" in capsys.readouterr().out
+
+
+def test_access_can_be_a_whole_domain(tmp_path, monkeypatch):
+    cfg = setup.AppConfig.parse({**GOOD, "access": ["domain:example.edu"]})
+    assert cfg.access == ["domain:example.edu"]
+    assert setup.AppConfig.parse({**GOOD, "access": ["domain:school.org"]}).placeholders() == ["domain:school.org"]

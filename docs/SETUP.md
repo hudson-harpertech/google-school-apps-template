@@ -56,7 +56,11 @@ Edit two files in your repo, by pull request or directly on GitHub:
 
 - **`app.yaml`**: the app's short name, title, owner, region, whether it
   stores anything about students, who can open it (`access`) and who can
-  open previews (`preview_access`).
+  open previews (`preview_access`). Access can name people (`user:`), Google
+  Groups (`group:`), or everyone at your domain (`domain:`). Use a whole
+  domain only for an app that keeps its own list of who may use it, since it
+  includes students if they share the domain. Previews always stay with
+  named people.
 - **`roles.yaml`**: your school's domain, and who holds each role inside the
   app.
 

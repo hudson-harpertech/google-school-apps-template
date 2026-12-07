@@ -47,13 +47,13 @@ NAME = re.compile(r"^[a-z][a-z0-9-]{1,20}[a-z0-9]$")
 SECRET = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 API = re.compile(r"^[a-z][a-z0-9-]{1,60}\.googleapis\.com$")
 EMAIL = re.compile(r"^[^@\s:]+@[^@\s]+\.[a-z]{2,}$")
-MEMBER = re.compile(r"^(user|group):[^@\s]+@[^@\s]+\.[a-z]{2,}$")
+MEMBER = re.compile(r"^((user|group):[^@\s]+@[^@\s]+\.[a-z]{2,}|domain:[a-z0-9.-]+\.[a-z]{2,})$")
 EXAMPLE_DOMAIN = "school.org"
 
 
 def is_example(value: str) -> bool:
     """True for the template's example domain or an address at it (not myschool.org)."""
-    return value.split("@")[-1].strip().lower() == EXAMPLE_DOMAIN
+    return value.split("@")[-1].split(":")[-1].strip().lower() == EXAMPLE_DOMAIN
 ENVS = ("live", "preview")
 
 
@@ -117,10 +117,13 @@ class AppConfig:
         access, preview = data.get("access") or [], data.get("preview_access") or []
         for member in access + preview:
             if not MEMBER.match(str(member)):
-                raise SetupError(f"app.yaml: {member!r} should look like group:staff@school.org or "
+                raise SetupError(f"app.yaml: {member!r} should look like group:staff@school.org, domain:school.org or "
                                  "user:someone@school.org.")
         if not access:
             raise SetupError("app.yaml: access must name at least one group or person.")
+        if any(str(m).startswith("domain:") for m in preview):
+            # Previews run code nobody has reviewed yet, so they stay with a few named people.
+            raise SetupError("app.yaml: preview_access can't be a whole domain. Name people or a small group.")
         about: dict[str, tuple[str, str]] = {}
         secrets = [secret_entry(e, about) for e in data.get("secrets") or []]
         generated = [secret_entry(e, about) for e in data.get("generated_secrets") or []]
