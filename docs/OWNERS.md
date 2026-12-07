@@ -3,6 +3,19 @@
 For the teacher or staff member who owns an app. You don't need to know how
 to code or anything about Google Cloud.
 
+## Opening your app
+
+Your app has a web address, ending in `.run.app`. IT gets it at the end of
+setup; ask them for it if you don't have it, and bookmark it. Anyone allowed
+in opens it in a browser and signs in with their school Google account.
+There's nothing to install.
+
+If someone says they can't get in, there are two possible reasons. If they
+see a Google page saying they don't have access, they (or their group)
+aren't on the app's access list: IT adds them. If they reach the app but
+it says they don't have access, they have no role inside it: that's
+`roles.yaml`, which Claude can change by pull request.
+
 ## How a change happens
 
 1. **Ask Claude.** Open Claude with this repo connected and describe what

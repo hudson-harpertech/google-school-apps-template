@@ -158,8 +158,24 @@ python3 scripts/setup.py check
 ```
 
 It confirms every account can reach only what it should, and lists anything
-that has drifted. Then open the live app: its address is on the **Cloud Run**
-page in the console, under the app's name.
+that has drifted.
+
+## 8. Open the app and share it
+
+Setup and `check` both finish by printing the app's address. It looks like
+`https://YOUR-APP-123456789.us-west1.run.app`. You can also find it any time
+in the Google Cloud console: open **Cloud Run** and click the app's name.
+
+**What people see:** a Google sign-in page (skipped if they're already
+signed in to their school account), then the app. Anyone not in `access`
+sees a Google page saying they don't have access, and never reaches the app.
+
+**Share it** the way your school shares links: bookmark it, add it to your
+intranet or staff handbook, or pin it in a Slack channel. The address never
+changes unless the app is removed and set up again.
+
+Previews have different addresses, one per pull request. They're posted on
+the pull request, and only people in `preview_access` can open them.
 
 ## Optional extras
 

@@ -590,6 +590,27 @@ def cmd_app(cloud: Cloud, args):
     next_steps(n, cfg, roles_text, cloud)
 
 
+def live_address(cloud: Cloud, n: Names) -> str:
+    """The live app's web address, or "" if Cloud Run doesn't have one yet."""
+    code, out = cloud.query("run", "services", "describe", n.service("live"), f"--region={n.region}",
+                            "--format=value(status.url)")
+    url = out.strip()
+    return url if code == 0 and url.startswith("https://") else ""
+
+
+def how_to_open(n: Names, cfg: AppConfig, url: str):
+    say(f"\nHow people open {cfg.title}:")
+    if url:
+        say(f"  {url}")
+    else:
+        say("  Its address appears once the first deploy finishes. To see it:")
+        say(f"    gcloud run services describe {n.service('live')} --region {n.region} --format='value(status.url)'")
+        say("  or open Cloud Run in the Google Cloud console and click " + n.service("live") + ".")
+    say("  Share this link (bookmark it, or put it on your intranet). People sign in with their school")
+    say("  Google account; only those in app.yaml's access get in. Previews have their own links, posted")
+    say("  on each pull request.")
+
+
 def roles_groups(roles_text: str) -> list[str]:
     """Google Groups that roles.yaml actually names (comments don't count)."""
     data = yaml.safe_load(roles_text) or {}
@@ -601,6 +622,7 @@ def roles_groups(roles_text: str) -> list[str]:
 
 def next_steps(n: Names, cfg: AppConfig, roles_text: str, cloud: Cloud | None = None):
     say("\nAlmost done.")
+    how_to_open(n, cfg, live_address(cloud, n) if cloud is not None else "")
     say("\nNeeded:")
     say("  - When the first build finishes, run: python3 scripts/setup.py check")
     reason = ("roles.yaml names Google Groups" if roles_groups(roles_text)
@@ -740,6 +762,7 @@ def cmd_check(cloud: Cloud, args) -> int:
             print(f"  - {p}")
         return 1
     print("Everything checked is in place.")
+    how_to_open(n, cfg, live_address(cloud, n))
     return 0
 
 

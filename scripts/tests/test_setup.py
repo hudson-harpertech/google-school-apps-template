@@ -359,3 +359,18 @@ def test_secrets_can_say_what_theyre_for(capsys):
     out = capsys.readouterr().out
     assert "  - slack_token\n      For: Slack messages" in out
     assert "Then: python3 scripts/setup.py secret slack_token" in out
+
+
+def test_setup_says_how_to_open_the_app(capsys):
+    n = setup.Names(app="hello", project="p", number="1", region="us-west1")
+    cfg = setup.AppConfig.parse(GOOD)
+
+    class Cloud(setup.Cloud):
+        def query(self, *args):
+            return 0, "https://hello-1.us-west1.run.app\n"
+
+    setup.next_steps(n, cfg, "domain: a.edu\n", Cloud("p"))
+    out = capsys.readouterr().out
+    assert "How people open Hello:\n  https://hello-1.us-west1.run.app" in out
+    setup.next_steps(n, cfg, "domain: a.edu\n")  # before the first deploy: say where to find it
+    assert "gcloud run services describe hello --region us-west1" in capsys.readouterr().out
