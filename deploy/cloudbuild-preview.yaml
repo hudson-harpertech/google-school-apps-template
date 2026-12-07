@@ -37,21 +37,30 @@ steps:
       - gcloud run deploy "${_SERVICE}" --image "$$(cat /workspace/image)" --region "${_REGION}" --no-traffic --tag "pr-${_PR_NUMBER}" --quiet
 
   - id: comment
+    # Posting the link is a convenience: if it can't, the log says why and
+    # the build still passes, since the preview itself is already deployed.
     name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
     entrypoint: bash
     secretEnv: [GITHUB_TOKEN]
     args:
       - -c
       - |
-        set -euo pipefail
-        url=$$(gcloud run services describe "${_SERVICE}" --region "${_REGION}" --format=json \
-          | python3 -c 'import json,sys; t=[x for x in json.load(sys.stdin)["status"]["traffic"] if x.get("tag")=="pr-${_PR_NUMBER}"]; print(t[0]["url"] if t else "")')
-        echo "Preview: $${url:-not found}"
-        if [ "$$GITHUB_TOKEN" = "none" ] || [ -z "$$url" ]; then exit 0; fi
-        body=$$(python3 -c 'import json,sys; print(json.dumps({"body": "Preview of `${SHORT_SHA}`: " + sys.argv[1] + "\n\nSign in with your school account. Preview data is separate from the live app."}))' "$$url")
+        set -uo pipefail
+        base=$$(gcloud run services describe "${_SERVICE}" --region "${_REGION}" --format='value(status.url)')
+        # A tagged revision's address is the service's with "TAG---" in front.
+        url="$${base/https:\/\//https://pr-${_PR_NUMBER}---}"
+        if [[ ! "$$url" =~ ^https://pr-[0-9]+---[a-z0-9.-]+$$ ]]; then
+          echo "Couldn't work out the preview address (service address: '$$base')."; exit 0
+        fi
+        echo "Preview: $$url"
+        if [ "$$GITHUB_TOKEN" = "none" ]; then
+          echo "No GitHub token set, so no comment on the PR (optional: setup.py secret github-comment-token)."; exit 0
+        fi
+        printf -v body '{"body": "Preview of `%s`: %s\\n\\nSign in with your school account. Preview data is separate from the live app."}' "${SHORT_SHA}" "$$url"
         curl -sS -o /dev/null -w "GitHub comment: HTTP %{http_code}\n" -X POST \
           -H "Authorization: Bearer $$GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
-          "https://api.github.com/repos/${REPO_FULL_NAME}/issues/${_PR_NUMBER}/comments" -d "$$body"
+          "https://api.github.com/repos/${REPO_FULL_NAME}/issues/${_PR_NUMBER}/comments" -d "$$body" \
+          || echo "Couldn't post the comment."
 
 availableSecrets:
   secretManager:
