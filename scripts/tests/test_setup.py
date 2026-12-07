@@ -33,6 +33,7 @@ def test_placeholders_are_spotted():
     cfg = setup.AppConfig.parse({**GOOD, "owner": "owner@school.org"})
     assert cfg.placeholders() == ["owner@school.org"]
     assert setup.AppConfig.parse(GOOD).placeholders() == []
+    assert setup.AppConfig.parse({**GOOD, "owner": "it@myschool.org"}).placeholders() == []
 
 
 def test_this_repos_app_yaml_is_valid():
@@ -227,10 +228,16 @@ def test_example_settings_suggest_the_person_running_setup(monkeypatch):
     with pytest.raises(setup.SetupError) as e:
         setup.check_starting_settings(cfg, "domain: school.org\n", args)
     msg = str(e.value)
-    assert "owner@school.org" in msg and "roles.yaml still mentions school.org" in msg
+    assert "owner@school.org" in msg and "roles.yaml still has the template's examples: school.org" in msg
     assert "owner: pat@myschool.edu" in msg and "- user:pat@myschool.edu" in msg
     assert "domain: myschool.edu" in msg
     # Real settings pass, and nothing is suggested for a robot account.
     setup.check_starting_settings(setup.AppConfig.parse(GOOD), "domain: example.edu\n", args)
     monkeypatch.setattr(setup.subprocess, "run", lambda cmd, **kw: Fake("ci@p.iam.gserviceaccount.com"))
     assert setup.signed_in_account() == ""
+
+
+def test_roles_placeholders():
+    assert setup.roles_placeholders("domain: school.org\nroles:\n  admin:\n    users: [a@school.org]\n") == \
+        ["a@school.org", "school.org"]
+    assert setup.roles_placeholders("domain: myschool.org\nroles:\n  admin:\n    users: [a@myschool.org]\n") == []

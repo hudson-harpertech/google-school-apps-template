@@ -45,7 +45,12 @@ SECRET = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 API = re.compile(r"^[a-z][a-z0-9-]{1,60}\.googleapis\.com$")
 EMAIL = re.compile(r"^[^@\s:]+@[^@\s]+\.[a-z]{2,}$")
 MEMBER = re.compile(r"^(user|group):[^@\s]+@[^@\s]+\.[a-z]{2,}$")
-PLACEHOLDERS = ("@school.org", "school.org")
+EXAMPLE_DOMAIN = "school.org"
+
+
+def is_example(value: str) -> bool:
+    """True for the template's example domain or an address at it (not myschool.org)."""
+    return value.split("@")[-1].strip().lower() == EXAMPLE_DOMAIN
 ENVS = ("live", "preview")
 
 
@@ -103,7 +108,7 @@ class AppConfig:
     def placeholders(self) -> list[str]:
         """Template values that haven't been changed to the school's own."""
         values = [self.owner, *self.access, *self.preview_access]
-        return [v for v in values if v.endswith(PLACEHOLDERS)]
+        return [v for v in values if is_example(v)]
 
 
 @dataclass(frozen=True)
@@ -443,6 +448,24 @@ def setup_names(cloud: Cloud, cfg: AppConfig, args) -> Names:
                  region=cfg.region)
 
 
+def roles_placeholders(roles_text: str) -> list[str]:
+    """The template's example domain or addresses still in roles.yaml."""
+    found: list[str] = []
+
+    def walk(value):
+        if isinstance(value, dict):
+            for v in value.values():
+                walk(v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v)
+        elif isinstance(value, str) and is_example(value):
+            found.append(value)
+
+    walk(yaml.safe_load(roles_text) or {})
+    return sorted(set(found))
+
+
 def check_starting_settings(cfg: AppConfig, roles_text: str, args):
     """Stop if app.yaml or roles.yaml still has the template's examples, and
     suggest the person running setup as the first owner and admin."""
@@ -452,8 +475,9 @@ def check_starting_settings(cfg: AppConfig, roles_text: str, args):
     left = cfg.placeholders()
     if left:
         problems.append("app.yaml still has the template's example addresses: " + ", ".join(left) + ".")
-    if "school.org" in roles_text:
-        problems.append("roles.yaml still mentions school.org.")
+    left = roles_placeholders(roles_text)
+    if left:
+        problems.append("roles.yaml still has the template's examples: " + ", ".join(left) + ".")
     if problems:
         raise SetupError(" ".join(problems) + starting_settings(signed_in_account()))
 
