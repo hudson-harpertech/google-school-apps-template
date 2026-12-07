@@ -57,7 +57,8 @@ The script ends with a short list. Usually:
   service accounts the script printed. Without it, group-based roles are
   simply not granted.
 - **Secrets:** `python3 scripts/setup.py secret NAME` for each secret.
-  You type the value; it never goes to GitHub.
+  You type the value; it never goes to GitHub. Secrets under
+  `generated_secrets` in `app.yaml` are filled with a random key for you.
 - **GitHub settings:** follow [GITHUB.md](GITHUB.md).
 
 Then check everything:

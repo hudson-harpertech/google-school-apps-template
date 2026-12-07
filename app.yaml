@@ -29,6 +29,12 @@ preview_access:
 # The app reads it from an environment variable of the same name in capitals.
 secrets: []
 
+# Keys the app needs but nobody has to know, like an encryption key. Setup
+# fills each with a random value, different for live and preview, and never
+# shows it. Don't list a name under both.
+# generated_secrets:
+#   - token_encryption_key
+
 # Extra Google APIs the app calls, if any, which setup turns on.
 # apis:
 #   - calendar-json.googleapis.com

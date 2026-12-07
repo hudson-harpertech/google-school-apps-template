@@ -241,3 +241,101 @@ def test_roles_placeholders():
     assert setup.roles_placeholders("domain: school.org\nroles:\n  admin:\n    users: [a@school.org]\n") == \
         ["a@school.org", "school.org"]
     assert setup.roles_placeholders("domain: myschool.org\nroles:\n  admin:\n    users: [a@myschool.org]\n") == []
+
+
+def test_permission_clashes_are_retried(monkeypatch):
+    results = [Fake(returncode=1), Fake(returncode=1), Fake()]
+    errors = ["ERROR: There were concurrent policy changes. Please retry the whole read-modify-write",
+              "ERROR: The request's ETag did not match the current policy's ETag", ""]
+    calls, waits = [], []
+
+    def run(cmd, input=None, text=True, capture_output=True):
+        calls.append(cmd)
+        r = results[len(calls) - 1]
+        r.stderr = errors[len(calls) - 1]
+        return r
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    monkeypatch.setattr(setup.time, "sleep", waits.append)
+    cloud = setup.Cloud("p")
+    assert cloud.do("projects", "add-iam-policy-binding", "p", "--member=user:a@b.edu", "--role=r") == 0
+    assert len(calls) == 3 and waits == [5, 15]
+    assert setup.Cloud._transient(["add-iam-policy-binding"],
+                                  "ERROR: Service account a-live@p.iam.gserviceaccount.com does not exist.")
+
+
+def test_real_errors_are_not_retried(monkeypatch):
+    calls = []
+
+    def run(cmd, input=None, text=True, capture_output=True):
+        calls.append(cmd)
+        r = Fake(returncode=1)
+        r.stderr = "ERROR: Group staff@example.edu does not exist."
+        return r
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    monkeypatch.setattr(setup.time, "sleep", lambda s: None)
+    with pytest.raises(setup.SetupError, match="does not exist"):
+        setup.Cloud("p").do("projects", "add-iam-policy-binding", "p", "--member=group:staff@example.edu")
+    assert len(calls) == 1
+    # Other commands are never retried, even with a clash message.
+    calls.clear()
+    with pytest.raises(setup.SetupError):
+        setup.Cloud("p").do("run", "deploy", "x")
+    assert len(calls) == 1
+
+
+def test_generated_secrets_get_their_own_random_key(monkeypatch):
+    cfg = setup.AppConfig.parse({**GOOD, "generated_secrets": ["token_key"]})
+    assert cfg.secrets == ["api_key", "token_key"] and cfg.generated == ["token_key"]
+    with pytest.raises(setup.SetupError, match="not both"):
+        setup.AppConfig.parse({**GOOD, "generated_secrets": ["api_key"]})
+
+    created = {}
+
+    class Cloud(setup.Cloud):
+        def exists(self, *args):
+            return False
+
+        def do(self, *args, stdin=None, check=True):
+            if args[:2] == ("secrets", "create"):
+                created[args[2]] = stdin
+            return 0
+
+    n = setup.Names(app="hello", project="p", number="1", region="r")
+    setup.secrets(Cloud("p"), n, cfg)
+    live, preview = created["hello-token_key"], created["hello-preview-token_key"]
+    assert live != preview and len(setup.base64.b64decode(live)) == 32
+    assert created["hello-api_key"] == "unset"  # people still type these in
+
+
+def test_unset_generated_secret_is_filled_in(monkeypatch):
+    cfg = setup.AppConfig.parse({**GOOD, "secrets": [], "generated_secrets": ["token_key"]})
+    added = []
+
+    class Cloud(setup.Cloud):
+        def exists(self, *args):
+            return True
+
+        def query(self, *args):
+            return 0, "unset\n"
+
+        def do(self, *args, stdin=None, check=True):
+            if args[:3] == ("secrets", "versions", "add"):
+                added.append((args[3], stdin))
+            return 0
+
+    setup.secrets(Cloud("p"), setup.Names(app="hello", project="p", number="1", region="r"), cfg)
+    assert [a[0] for a in added] == ["hello-token_key", "hello-preview-token_key"]
+    assert all(v != "unset" for _, v in added)
+
+
+def test_next_steps_ignores_commented_groups(capsys):
+    n = setup.Names(app="hello", project="p", number="1", region="r")
+    cfg = setup.AppConfig.parse({**GOOD, "generated_secrets": ["token_key"]})
+    setup.next_steps(n, cfg, "domain: a.edu\nroles:\n  admin: {}\n# guests:\n#   groups: [g@a.edu]\n")
+    out = capsys.readouterr().out
+    assert "If the app uses Google Groups" in out and "roles.yaml names" not in out
+    assert "secret api_key" in out and "secret token_key" not in out
+    setup.next_steps(n, cfg, "roles:\n  staff:\n    groups: [staff@a.edu]\n")
+    assert "roles.yaml names Google Groups" in capsys.readouterr().out
