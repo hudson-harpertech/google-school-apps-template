@@ -27,7 +27,13 @@ preview_access:
 # Secrets the app needs, by name only (lowercase, digits, underscores). IT
 # sets each value with: python3 scripts/setup.py secret NAME
 # The app reads it from an environment variable of the same name in capitals.
+# Say what each is for and where the steps to get it are: setup shows this
+# to whoever sets it up, so they're never left guessing.
 secrets: []
+# secrets:
+#   - name: weather_api_key
+#     for: the weather on the home page
+#     how: docs/APP.md, section "Weather"
 
 # Keys the app needs but nobody has to know, like an encryption key. Setup
 # fills each with a random value, different for live and preview, and never

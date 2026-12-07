@@ -339,3 +339,38 @@ def test_next_steps_ignores_commented_groups(capsys):
     assert "secret api_key" in out and "secret token_key" not in out
     setup.next_steps(n, cfg, "roles:\n  staff:\n    groups: [staff@a.edu]\n")
     assert "roles.yaml names Google Groups" in capsys.readouterr().out
+
+
+def test_secrets_can_say_what_theyre_for(capsys):
+    cfg = setup.AppConfig.parse({**GOOD, "secrets": [
+        "api_key",
+        {"name": "slack_token", "for": "Slack messages\x1b[2J when tasks change", "how": 'docs/APP.md, "Slack"'},
+    ]})
+    assert cfg.secrets == ["api_key", "slack_token"]
+    assert cfg.explain("slack_token") == ["For: Slack messages[2J when tasks change",  # no terminal escapes
+                                          'How to get it: docs/APP.md, "Slack"']
+    assert cfg.explain("api_key") == []
+    with pytest.raises(setup.SetupError, match="name, for and how"):
+        setup.AppConfig.parse({**GOOD, "secrets": [{"name": "x_key", "value": "oops"}]})
+    with pytest.raises(setup.SetupError, match="secret name"):
+        setup.AppConfig.parse({**GOOD, "secrets": [{"for": "no name"}]})
+
+    setup.next_steps(setup.Names(app="hello", project="p", number="1", region="r"), cfg, "domain: a.edu\n")
+    out = capsys.readouterr().out
+    assert "  - slack_token\n      For: Slack messages" in out
+    assert "Then: python3 scripts/setup.py secret slack_token" in out
+
+
+def test_setup_says_how_to_open_the_app(capsys):
+    n = setup.Names(app="hello", project="p", number="1", region="us-west1")
+    cfg = setup.AppConfig.parse(GOOD)
+
+    class Cloud(setup.Cloud):
+        def query(self, *args):
+            return 0, "https://hello-1.us-west1.run.app\n"
+
+    setup.next_steps(n, cfg, "domain: a.edu\n", Cloud("p"))
+    out = capsys.readouterr().out
+    assert "How people open Hello:\n  https://hello-1.us-west1.run.app" in out
+    setup.next_steps(n, cfg, "domain: a.edu\n")  # before the first deploy: say where to find it
+    assert "gcloud run services describe hello --region us-west1" in capsys.readouterr().out
