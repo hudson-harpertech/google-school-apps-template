@@ -43,6 +43,7 @@ APIS = ["run.googleapis.com", "cloudbuild.googleapis.com", "artifactregistry.goo
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,20}[a-z0-9]$")
 SECRET = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 API = re.compile(r"^[a-z][a-z0-9-]{1,60}\.googleapis\.com$")
+EMAIL = re.compile(r"^[^@\s:]+@[^@\s]+\.[a-z]{2,}$")
 MEMBER = re.compile(r"^(user|group):[^@\s]+@[^@\s]+\.[a-z]{2,}$")
 PLACEHOLDERS = ("@school.org", "school.org")
 ENVS = ("live", "preview")
@@ -180,6 +181,43 @@ def ask_yes(question: str, assume_yes: bool) -> bool:
     if assume_yes:
         return True
     return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+
+
+def signed_in_account() -> str:
+    """The Google account gcloud is signed in as, or "" if it can't tell."""
+    try:
+        p = subprocess.run(["gcloud", "config", "get-value", "account"], capture_output=True, text=True)
+    except OSError:
+        return ""
+    account = p.stdout.strip()
+    if not EMAIL.match(account) or account.endswith(".gserviceaccount.com"):
+        return ""  # only suggest a person, never a robot account
+    return account
+
+
+def starting_settings(account: str) -> str:
+    """Lines to paste into app.yaml and roles.yaml so the person running setup
+    is the first owner and admin. Groups can be added later."""
+    if not account:
+        return ""
+    domain = account.split("@", 1)[1]
+    return (
+        "\n\nTo start with just you, signed in as " + account + ":\n\n"
+        "  app.yaml\n"
+        f"    owner: {account}\n"
+        "    access:\n"
+        f"      - user:{account}\n"
+        "    preview_access:\n"
+        f"      - user:{account}\n\n"
+        "  roles.yaml\n"
+        f"    domain: {domain}\n"
+        "    roles:\n"
+        "      admin:\n"
+        "        users:\n"
+        f"          - {account}\n\n"
+        "Make the change in a pull request so it's reviewed, merge it, then run this again. "
+        "You can add Google Groups to access and roles at any time."
+    )
 
 
 def current_project(arg: str | None) -> str:
@@ -405,16 +443,26 @@ def setup_names(cloud: Cloud, cfg: AppConfig, args) -> Names:
                  region=cfg.region)
 
 
+def check_starting_settings(cfg: AppConfig, roles_text: str, args):
+    """Stop if app.yaml or roles.yaml still has the template's examples, and
+    suggest the person running setup as the first owner and admin."""
+    if args.dry_run:
+        return
+    problems = []
+    left = cfg.placeholders()
+    if left:
+        problems.append("app.yaml still has the template's example addresses: " + ", ".join(left) + ".")
+    if "school.org" in roles_text:
+        problems.append("roles.yaml still mentions school.org.")
+    if problems:
+        raise SetupError(" ".join(problems) + starting_settings(signed_in_account()))
+
+
 def cmd_app(cloud: Cloud, args):
     require_reviewed_code(args)
     cfg = AppConfig.load()
-    left = cfg.placeholders()
-    if left and not args.dry_run:
-        raise SetupError("app.yaml still has the template's example addresses: " + ", ".join(left) +
-                         ". Change them to your school's, then run this again.")
     roles_text = (ROOT / "roles.yaml").read_text()
-    if "school.org" in roles_text and not args.dry_run:
-        raise SetupError("roles.yaml still mentions school.org. Change it to your school's domain and groups.")
+    check_starting_settings(cfg, roles_text, args)
     owner, repo = github_repo(args.repo)
     n = setup_names(cloud, cfg, args)
     say(f"Setting up {cfg.title} ({cfg.name}) from {owner}/{repo} in {n.project}, {n.region}.")

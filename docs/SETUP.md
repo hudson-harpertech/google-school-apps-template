@@ -22,7 +22,10 @@ In your new repo, edit two files (pull requests are fine, or edit on GitHub):
   hold each role inside the app.
 
 The setup script stops if either still has the template's `school.org`
-examples.
+examples, and prints the lines to use if you want to start with just
+yourself as owner and admin. The first admins are whoever `roles.yaml` lists
+under `admin`, not whoever runs setup. You can add Google Groups later by
+pull request.
 
 ## 2. Run the setup
 

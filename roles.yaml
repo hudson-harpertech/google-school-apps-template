@@ -3,10 +3,22 @@
 # app.yaml's "access" decides who can open the app at all. This file decides
 # what they can do once they're in. Name people under "users" and Google
 # Groups under "groups". Someone can hold several roles.
+#
+# The first admins are the people listed under admin below, not whoever ran
+# setup. Setup suggests your own address if this file still has the examples.
+#
+# Starting small: you can leave everyone else on default_role and add groups
+# later. When you do, giving a role to a group (say all-staff@ but not
+# students@) is a second lock behind app.yaml: even if someone is let in by
+# mistake, they get no role here and are refused everywhere. To use it, set
+# default_role to a role with the least access, or remove it, and list the
+# group under the role it should have. Group checks need IT to give the app's
+# account the Groups Reader admin role once (see docs/SETUP.md).
 
 domain: school.org            # only accounts from your school's domain
 
-# Anyone let in who matches no role below gets this one.
+# Anyone let in who matches no role below gets this one. Remove the line to
+# refuse anyone who isn't named under a role.
 default_role: viewer
 
 roles:

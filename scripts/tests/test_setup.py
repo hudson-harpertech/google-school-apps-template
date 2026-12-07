@@ -218,3 +218,19 @@ def test_extra_apis_from_app_yaml(tmp_path, monkeypatch):
                                     repo="school/hello", which="both", dry_run=True, yes=True, allow_unreviewed=False)
     setup.cmd_app(cloud, args)
     assert any("services enable calendar-json.googleapis.com" in " ".join(c) for c in cloud.done)
+
+
+def test_example_settings_suggest_the_person_running_setup(monkeypatch):
+    monkeypatch.setattr(setup.subprocess, "run", lambda cmd, **kw: Fake("pat@myschool.edu\n"))
+    cfg = setup.AppConfig.parse({**GOOD, "owner": "owner@school.org"})
+    args = setup.argparse.Namespace(dry_run=False)
+    with pytest.raises(setup.SetupError) as e:
+        setup.check_starting_settings(cfg, "domain: school.org\n", args)
+    msg = str(e.value)
+    assert "owner@school.org" in msg and "roles.yaml still mentions school.org" in msg
+    assert "owner: pat@myschool.edu" in msg and "- user:pat@myschool.edu" in msg
+    assert "domain: myschool.edu" in msg
+    # Real settings pass, and nothing is suggested for a robot account.
+    setup.check_starting_settings(setup.AppConfig.parse(GOOD), "domain: example.edu\n", args)
+    monkeypatch.setattr(setup.subprocess, "run", lambda cmd, **kw: Fake("ci@p.iam.gserviceaccount.com"))
+    assert setup.signed_in_account() == ""
