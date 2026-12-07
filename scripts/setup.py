@@ -571,17 +571,16 @@ def next_steps(n: Names, cfg: AppConfig, roles_text: str, cloud: Cloud | None = 
     say("  - When the first build finishes, run: python3 scripts/setup.py check")
     reason = ("roles.yaml names Google Groups" if roles_groups(roles_text)
               else "If the app uses Google Groups (for example for teams)")
-    say(f"  - {reason}: in the Google Admin console (admin.google.com > Account > Admin roles >")
-    say("    Groups Reader > Assign service accounts), add these two so the app can check membership:")
+    say(f"  - {reason}: in the Google Admin console, go to Account > Admin roles > Groups Reader >")
+    say("    Assign service accounts, and add these two so the app can check membership:")
     for env in ENVS:
         say(f"      {n.runtime_sa(env)}")
     manual = [s for s in cfg.secrets if s not in cfg.generated]
     if cloud is not None and not cloud.dry_run:
         manual = [s for s in manual if secret_value(cloud, n.secret("live", s)) in (None, "unset")]
-    say("\nOptional, when you want them:")
+    say("\nOptional, when you turn on what they're for (the app works without them):")
     for s in manual:
-        say(f"  - Secret {s} (the app works without it until you turn on what it's for): "
-            f"python3 scripts/setup.py secret {s}")
+        say(f"  - python3 scripts/setup.py secret {s}")
     say("  - Let previews comment their link on pull requests, with a fine-grained GitHub token")
     say("    (this repo only, Pull requests: read and write): python3 scripts/setup.py secret github-comment-token")
     say("  - If you haven't yet: put your IT person or team in .github/CODEOWNERS and turn on the branch")
