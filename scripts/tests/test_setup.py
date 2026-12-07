@@ -206,3 +206,15 @@ def test_widened_permissions_are_spotted():
     assert len(found) == 2
     assert any("every database" in f and "hello-preview" in f for f in found)
     assert any("roles/run.admin" in f for f in found)
+
+
+def test_extra_apis_from_app_yaml(tmp_path, monkeypatch):
+    with pytest.raises(setup.SetupError, match="Google API"):
+        setup.AppConfig.parse({**GOOD, "apis": ["evil.example.com"]})
+    monkeypatch.setattr(setup.AppConfig, "load",
+                        classmethod(lambda cls, path=None: cls.parse({**GOOD, "apis": ["calendar-json.googleapis.com"]})))
+    cloud = setup.Cloud("demo-project", dry_run=True)
+    args = setup.argparse.Namespace(command="app", name=None, project="demo-project", project_number="42",
+                                    repo="school/hello", which="both", dry_run=True, yes=True, allow_unreviewed=False)
+    setup.cmd_app(cloud, args)
+    assert any("services enable calendar-json.googleapis.com" in " ".join(c) for c in cloud.done)

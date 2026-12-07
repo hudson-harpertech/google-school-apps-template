@@ -5,7 +5,7 @@ from .groups import CloudIdentityGroups, GroupLookupError, NoGroups, StaticGroup
 from .iap import Identity, IAPVerifier, KeyCache, SignInError
 from .roles import RolesConfig, RolesFileError, User
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = [
     "audit", "CloudIdentityGroups", "GroupLookupError", "NoGroups", "StaticGroups",
     "Identity", "IAPVerifier", "KeyCache", "SignInError", "RolesConfig", "RolesFileError", "User",

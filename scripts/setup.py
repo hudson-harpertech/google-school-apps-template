@@ -42,6 +42,7 @@ APIS = ["run.googleapis.com", "cloudbuild.googleapis.com", "artifactregistry.goo
         "cloudidentity.googleapis.com", "iam.googleapis.com", "cloudresourcemanager.googleapis.com"]
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,20}[a-z0-9]$")
 SECRET = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
+API = re.compile(r"^[a-z][a-z0-9-]{1,60}\.googleapis\.com$")
 MEMBER = re.compile(r"^(user|group):[^@\s]+@[^@\s]+\.[a-z]{2,}$")
 PLACEHOLDERS = ("@school.org", "school.org")
 ENVS = ("live", "preview")
@@ -63,6 +64,7 @@ class AppConfig:
     preview_access: list[str]
     secrets: list[str] = field(default_factory=list)
     student_data: bool = False
+    apis: list[str] = field(default_factory=list)
 
     @classmethod
     def load(cls, path: Path = ROOT / "app.yaml") -> "AppConfig":
@@ -89,9 +91,13 @@ class AppConfig:
         for s in secrets:
             if not SECRET.match(str(s)):
                 raise SetupError(f"app.yaml: secret name {s!r} must be lowercase letters, digits or _.")
+        apis = data.get("apis") or []
+        for a in apis:
+            if not API.match(str(a)):
+                raise SetupError(f"app.yaml: {a!r} should be a Google API name, like calendar-json.googleapis.com.")
         return cls(name=name, title=str(data.get("title") or name), owner=str(data["owner"]),
                    region=str(data["region"]), access=list(access), preview_access=list(preview),
-                   secrets=list(secrets), student_data=bool(data.get("student_data")))
+                   secrets=list(secrets), student_data=bool(data.get("student_data")), apis=list(apis))
 
     def placeholders(self) -> list[str]:
         """Template values that haven't been changed to the school's own."""
@@ -413,6 +419,9 @@ def cmd_app(cloud: Cloud, args):
     n = setup_names(cloud, cfg, args)
     say(f"Setting up {cfg.title} ({cfg.name}) from {owner}/{repo} in {n.project}, {n.region}.")
     enable_apis(cloud)
+    if cfg.apis:
+        say("  Google APIs this app uses, from app.yaml:")
+        cloud.do("services", "enable", *cfg.apis)
     registries(cloud, n)
     service_accounts(cloud, n, cfg)
     databases(cloud, n)

@@ -62,6 +62,27 @@ Google Workspace admin gives that account the **Groups Reader** admin role
 once. v1 counts direct members only: someone in a group nested inside a named
 group doesn't count.
 
+## Guests from outside the school
+
+`roles.yaml` can let in people from outside your domain, as guests:
+
+```yaml
+guests:
+  groups: [app-guests@school.org]   # a Google Group that allows outside members
+```
+
+They get the single role `guest` and nothing else: never `default_role`, and
+never a role under `roles`, even if an address there matches. Apps give
+guests only what they've been invited to; `current_user.is_guest` tells you.
+Google sign-in must also accept outside accounts (IAP with an External
+OAuth client).
+
+## Listing a group's members
+
+`groups.members("staff@school.org")` returns the email addresses of a
+group's direct members who are people, for things like assignee lists. It
+uses the same Groups Reader admin role as membership checks.
+
 ## Tests
 
 ```
