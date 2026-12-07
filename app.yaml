@@ -16,7 +16,9 @@ student_data: false
 review_by: 2027-06-30
 
 # Who can open the live app. "group:" for a Google Group, "user:" for one
-# person. Roles inside the app come from roles.yaml.
+# person, "domain:" for everyone with an account at a domain (students too, if
+# they share it: use that only for apps that keep their own list of who may
+# use them). Roles inside the app come from roles.yaml.
 access:
   - group:staff@school.org
 
