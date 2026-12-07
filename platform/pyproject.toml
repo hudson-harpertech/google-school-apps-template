@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "school-apps"
-version = "0.1.0"
+version = "0.2.0"
 description = "Sign-in and roles for school apps on Cloud Run behind Identity-Aware Proxy (IAP)."
 readme = "README.md"
 license = "MIT"

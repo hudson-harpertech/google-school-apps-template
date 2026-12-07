@@ -14,6 +14,14 @@ request (CODEOWNERS makes IT approve it). Example:
         groups: [students@school.org]
 
 A person can hold several roles. Role names are up to each app.
+
+Guests from outside the school's domain hold no role unless a "guests"
+section names them. Then they get the one role "guest", and nothing else:
+not default_role, and no role listed under "roles" even if an address or
+group there would match. Apps give guests only what they've been invited to.
+
+    guests:
+      groups: [app-guests@school.org]   # a Google Group allowed outside members
 """
 
 from __future__ import annotations
@@ -30,6 +38,7 @@ from .iap import Identity
 
 log = logging.getLogger(__name__)
 ROLE_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
+GUEST = "guest"
 
 
 class RolesFileError(ValueError):
@@ -47,6 +56,7 @@ class RolesConfig:
     roles: dict[str, RoleRule]
     domains: frozenset[str] = frozenset()
     default_role: str | None = None
+    guests: RoleRule | None = None
 
     @classmethod
     def load(cls, path: str | Path) -> "RolesConfig":
@@ -63,7 +73,7 @@ class RolesConfig:
     def parse(cls, data: dict, source: str = "roles.yaml") -> "RolesConfig":
         if not isinstance(data, dict):
             raise RolesFileError(f"{source}: expected a mapping at the top level.")
-        unknown = set(data) - {"domain", "domains", "default_role", "roles"}
+        unknown = set(data) - {"domain", "domains", "default_role", "roles", "guests"}
         if unknown:
             raise RolesFileError(f"{source}: unknown keys {sorted(unknown)}.")
         raw_roles = data.get("roles") or {}
@@ -73,17 +83,20 @@ class RolesConfig:
         for name, rule in raw_roles.items():
             if not isinstance(name, str) or not ROLE_NAME.match(name):
                 raise RolesFileError(f"{source}: role name {name!r} must be lowercase letters, digits, - or _.")
-            rule = rule or {}
-            if not isinstance(rule, dict) or set(rule) - {"users", "groups"}:
-                raise RolesFileError(f"{source}: role {name!r} may only have 'users' and 'groups'.")
-            users = _emails(rule.get("users"), f"{source}: {name}.users")
-            groups = _emails(rule.get("groups"), f"{source}: {name}.groups")
-            roles[name] = RoleRule(users=frozenset(users), groups=tuple(groups))
+            if name == GUEST:
+                raise RolesFileError(f"{source}: 'guest' is reserved for the guests section.")
+            roles[name] = _rule(rule, f"{source}: role {name!r}")
         domains = data.get("domains") or ([data["domain"]] if data.get("domain") else [])
         default = data.get("default_role")
         if default is not None and default not in roles:
             raise RolesFileError(f"{source}: default_role {default!r} isn't one of the roles.")
-        return cls(roles=roles, domains=frozenset(d.lower().lstrip("@") for d in domains), default_role=default)
+        guests = None
+        if data.get("guests") is not None:
+            if not domains:
+                raise RolesFileError(f"{source}: guests needs a domain, so the app can tell who is a guest.")
+            guests = _rule(data["guests"], f"{source}: guests")
+        return cls(roles=roles, domains=frozenset(d.lower().lstrip("@") for d in domains), default_role=default,
+                   guests=guests)
 
     def domain_allowed(self, identity: Identity) -> bool:
         if not self.domains:
@@ -92,25 +105,37 @@ class RolesConfig:
 
     def roles_for(self, identity: Identity, groups: GroupChecker | None = None) -> frozenset[str]:
         """Every role this person holds. Empty means no access."""
-        if not self.domain_allowed(identity):
-            return frozenset()
         groups = groups or NoGroups()
-        held = set()
-        for name, rule in self.roles.items():
-            if identity.email in rule.users:
-                held.add(name)
-                continue
-            for group in rule.groups:
-                try:
-                    if groups.is_member(identity.email, group):
-                        held.add(name)
-                        break
-                except GroupLookupError as e:
-                    # A broken group check denies that role rather than granting it.
-                    log.error("roles: %s", e)
+        if not self.domain_allowed(identity):
+            if self.guests and _matches(identity.email, self.guests, groups):
+                return frozenset({GUEST})
+            return frozenset()
+        held = {name for name, rule in self.roles.items() if _matches(identity.email, rule, groups)}
         if not held and self.default_role:
             held.add(self.default_role)
         return frozenset(held)
+
+
+def _matches(email: str, rule: RoleRule, groups: GroupChecker) -> bool:
+    if email in rule.users:
+        return True
+    for group in rule.groups:
+        try:
+            if groups.is_member(email, group):
+                return True
+        except GroupLookupError as e:
+            # A broken group check denies rather than grants.
+            log.error("roles: %s", e)
+    return False
+
+
+def _rule(rule, where: str) -> RoleRule:
+    rule = rule or {}
+    if not isinstance(rule, dict) or set(rule) - {"users", "groups"}:
+        raise RolesFileError(f"{where} may only have 'users' and 'groups'.")
+    users = _emails(rule.get("users"), f"{where}.users")
+    groups = _emails(rule.get("groups"), f"{where}.groups")
+    return RoleRule(users=frozenset(users), groups=tuple(groups))
 
 
 def _emails(value, where: str) -> list[str]:
@@ -131,3 +156,7 @@ class User:
 
     def has_role(self, *names: str) -> bool:
         return bool(self.roles.intersection(names))
+
+    @property
+    def is_guest(self) -> bool:
+        return GUEST in self.roles

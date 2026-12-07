@@ -28,3 +28,7 @@ preview_access:
 # sets each value with: python3 scripts/setup.py secret NAME
 # The app reads it from an environment variable of the same name in capitals.
 secrets: []
+
+# Extra Google APIs the app calls, if any, which setup turns on.
+# apis:
+#   - calendar-json.googleapis.com
