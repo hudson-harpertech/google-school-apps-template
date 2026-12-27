@@ -21,6 +21,7 @@ import yaml  # noqa: E402
 from flask import Flask  # noqa: E402
 
 from school_apps.flask import SchoolApps  # noqa: E402
+from school_apps.google import GoogleConnection, google_routes  # noqa: E402
 
 from .api import api  # noqa: E402
 from .store import load_indexes, make_store  # noqa: E402
@@ -39,6 +40,9 @@ def create_app(environ=None, store=None) -> Flask:
     if store is None and environ.get("DEMO") == "1" and environ.get("STORE") == "memory":
         from .demo import fill  # made-up data for local runs; never on Cloud Run's real database
         fill(app.extensions["store"])
+    # People's own Google accounts, if app.yaml asks for them and IT has set them up (docs/GOOGLE.md).
+    app.extensions["google"] = GoogleConnection.from_settings(app.extensions["store"], info, environ)
+    app.register_blueprint(google_routes())
     app.register_blueprint(api)
     app.register_blueprint(bp)
     return app

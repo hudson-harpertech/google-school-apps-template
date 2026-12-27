@@ -43,6 +43,15 @@ secrets: []
 # generated_secrets:
 #   - token_encryption_key
 
+# Google permissions the app uses as each person, after they connect their own
+# Google account (their calendar, files the app makes in their Drive...). Say
+# what each is for: people see why when they connect. Setup adds the secrets
+# this needs; python3 scripts/setup.py google lists the steps in Google.
+# google_connect:
+#   scopes:
+#     - scope: https://www.googleapis.com/auth/calendar.app.created
+#       for: putting your due dates on a calendar the app makes in Google Calendar
+
 # Composite indexes Firestore needs for queries on more than one field (or
 # filtered on one field and sorted by another). Tests refuse such a query
 # until it's listed here; setup creates each one in both databases. A field

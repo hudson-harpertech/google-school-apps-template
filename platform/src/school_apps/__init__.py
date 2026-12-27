@@ -1,4 +1,4 @@
-"""Sign-in and roles for school apps on Cloud Run behind Identity-Aware Proxy."""
+"""Sign-in, roles, data and Google connections for school apps on Cloud Run behind Identity-Aware Proxy."""
 
 from .audit import audit
 from .groups import CloudIdentityGroups, GroupLookupError, NoGroups, StaticGroups
