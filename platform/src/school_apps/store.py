@@ -33,6 +33,7 @@ import os
 import secrets
 import string
 import threading
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Iterable
@@ -409,7 +410,16 @@ class FirestoreStore:
             transaction.set(ref, {field: value}, merge=True)
             return value
 
-        return bump(self._db.transaction(max_attempts=25))
+        # Many people adding at once can make Firestore turn transactions away; wait a
+        # moment (longer each time, with a little randomness) and try again.
+        for attempt in range(30):
+            try:
+                return bump(self._db.transaction(max_attempts=3))
+            except (self._errors.Aborted, self._errors.Conflict, ValueError) as e:
+                if isinstance(e, ValueError) and "transaction" not in str(e).lower():
+                    raise
+                time.sleep(min(2.0, 0.02 * 2 ** min(attempt, 6)) * (0.5 + secrets.randbelow(1000) / 1000))
+        raise RuntimeError(f"Couldn't add to {collection}/{doc_id}.{field}: too many changes at once. Try again.")
 
 
 def make_store(environ=os.environ, indexes: list[Index] | None = None):
