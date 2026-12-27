@@ -81,7 +81,16 @@ jobs:
           fi
           sudo apt-get update -qq
           sudo apt-get install -y -qq google-cloud-cli google-cloud-cli-firestore-emulator
-          export JAVA_HOME="${JAVA_HOME_21_X64:-$JAVA_HOME}" PATH="${JAVA_HOME_21_X64:-$JAVA_HOME}/bin:$PATH"
+          # The emulator needs Java 25 or newer: the runner's own if it has one, else Ubuntu's.
+          if [ -n "${JAVA_HOME_25_X64:-}" ]; then
+            export JAVA_HOME="$JAVA_HOME_25_X64"
+          else
+            sudo apt-get install -y -qq openjdk-25-jre-headless
+            export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")"
+            ls /usr/lib/jvm/ | grep -q 25 && export JAVA_HOME="/usr/lib/jvm/$(ls /usr/lib/jvm/ | grep 25 | head -1)"
+          fi
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
           nohup gcloud emulators firestore start --host-port=127.0.0.1:8681 > /tmp/emulator.log 2>&1 &
           for i in $(seq 1 90); do curl -s -o /dev/null 127.0.0.1:8681 && exit 0; sleep 1; done
           cat /tmp/emulator.log; exit 1
