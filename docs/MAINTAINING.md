@@ -44,6 +44,16 @@ Schools are offered a release one week after it's published. If a release
 turns out to be bad, delete it within that week and publish a fixed one;
 nobody will have been offered it.
 
+## Dependabot's pull requests
+
+- Their preview builds wait for approval in Google Cloud Build, because a bot
+  isn't a collaborator. That's on purpose; the tests still run on GitHub.
+- If one falls behind `main`, use **Update branch** on the pull request so the
+  tests run against today's code, then merge once they pass.
+- Close an update you don't want yet (a new major version, say). To stop it
+  coming back, add an `ignore` entry for that version in
+  `.github/dependabot.yml`.
+
 ## If something goes wrong
 
 If you think your account or this repo was compromised: revoke sessions and

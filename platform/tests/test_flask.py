@@ -138,3 +138,93 @@ def test_iap_mode_needs_an_audience():
 def test_unknown_mode_refuses_to_start():
     with pytest.raises(SetupError):
         make_app(environ={"SIGN_IN": "off"})
+
+
+# --- Request sizes and JSON APIs ---------------------------------------------------------------
+
+from flask import Blueprint, request  # noqa: E402
+
+from school_apps.flask import MB, accepts_upload, json_api, request_limit  # noqa: E402
+
+
+def api_app(verifier, **kwargs):
+    app = Flask(__name__)
+    SchoolApps(app, roles=ROLES, sign_in=verifier, groups=GROUPS, environ={}, **kwargs)
+    bp = json_api(Blueprint("api", __name__, url_prefix="/api"))
+
+    @bp.post("/notes")
+    def add_note():
+        return {"saved": request.get_json()["text"]}
+
+    @bp.delete("/notes/<n>")
+    def delete_note(n):
+        return {"deleted": n}
+
+    @bp.post("/files")
+    @request_limit(5 * MB)
+    @accepts_upload
+    def upload():
+        return {"size": len(request.files["file"].read())}
+
+    @bp.get("/admin")
+    @require_role("admin")
+    def admin():
+        return {"ok": True}
+
+    app.register_blueprint(bp)
+
+    @app.post("/form")
+    def form():
+        return "ok"
+
+    return app.test_client()
+
+
+def as_lee(iap, **extra):
+    return {**signed(iap, "ms.lee@school.org"), **SAME_SITE, **extra}
+
+
+def upload(c, iap, size, header=True):
+    import io
+    headers = as_lee(iap, **({"X-Upload": "1"} if header else {}))
+    return c.post("/api/files", data={"file": (io.BytesIO(b"x" * size), "a.pdf")}, headers=headers,
+                  content_type="multipart/form-data")
+
+
+def test_requests_are_limited_to_2_mb_unless_a_view_allows_more(verifier, iap):
+    c = api_app(verifier)
+    assert c.post("/form", data={"x": "y" * (3 * MB)}, headers=as_lee(iap)).status_code == 413
+    assert upload(c, iap, 3 * MB).json == {"size": 3 * MB}
+    r = upload(c, iap, 6 * MB)
+    assert r.status_code == 413 and r.json == {"error": "That's too big to send."}
+
+
+def test_the_app_can_choose_its_own_limit(verifier, iap):
+    c = api_app(verifier, request_limit=8 * MB)
+    assert c.post("/form", data={"x": "y" * (3 * MB)}, headers=as_lee(iap)).status_code == 200
+
+
+def test_json_api_takes_changes_only_as_json(verifier, iap):
+    c = api_app(verifier)
+    assert c.post("/api/notes", json={"text": "hi"}, headers=as_lee(iap)).json == {"saved": "hi"}
+    r = c.post("/api/notes", data={"text": "hi"}, headers=as_lee(iap))  # what a form on another site sends
+    assert r.status_code == 415 and r.json["error"] == "Send changes as JSON."
+    r = c.post("/api/notes", data="text=hi", content_type="text/plain", headers=as_lee(iap))
+    assert r.status_code == 415
+    assert c.delete("/api/notes/7", headers=as_lee(iap)).json == {"deleted": "7"}  # no body is fine
+
+
+def test_uploads_need_the_header_another_site_cant_send(verifier, iap):
+    c = api_app(verifier)
+    assert upload(c, iap, 10, header=False).status_code == 415
+    assert upload(c, iap, 10).status_code == 200
+
+
+def test_json_api_errors_are_json(verifier, iap):
+    c = api_app(verifier)
+    r = c.get("/api/admin", headers=signed(iap, "ms.lee@school.org"))
+    assert r.status_code == 403 and "don't have access" in r.json["error"]
+    r = c.post("/api/notes", json={"text": "hi"}, headers=signed(iap, "ms.lee@school.org"))  # no Origin
+    assert r.status_code == 403 and r.is_json
+    with pytest.raises(ValueError):
+        request_limit(0)

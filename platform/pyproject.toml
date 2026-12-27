@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "school-apps"
-version = "0.2.0"
-description = "Sign-in and roles for school apps on Cloud Run behind Identity-Aware Proxy (IAP)."
+version = "0.3.0"
+description = "Sign-in, roles and data storage for school apps on Cloud Run behind Identity-Aware Proxy (IAP)."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -17,8 +17,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-flask = ["Flask>=3.0"]
-test = ["pytest>=8", "Flask>=3.0"]
+flask = ["Flask>=3.1"]
+store = ["google-cloud-firestore>=2.20"]
+test = ["pytest>=8", "Flask>=3.1"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

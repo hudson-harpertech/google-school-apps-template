@@ -45,6 +45,92 @@ a pull request when there's a new one.
 It also refuses changes (POST and the like) coming from another site, and
 adds security headers that keep the app out of other sites' frames.
 
+## Request sizes
+
+Every request is limited to 2 MB, so nobody can tie the app up with a huge
+one. Allow more where the app needs it, for one view rather than the whole
+app:
+
+```python
+from school_apps.flask import MB, request_limit
+
+@app.post("/api/files")
+@request_limit(25 * MB)
+def upload(): ...
+```
+
+`SchoolApps(app, request_limit=5 * MB)` changes the limit for the whole app.
+The limit also stops a request whose body runs on past the size it declared.
+
+## JSON APIs for a front end
+
+An app with a front end in React (or anything that calls the server with
+`fetch`) puts its API on a blueprint and passes it to `json_api`:
+
+```python
+from flask import Blueprint
+from school_apps.flask import accepts_upload, json_api, request_limit, MB
+
+api = json_api(Blueprint("api", __name__, url_prefix="/api"))
+
+@api.post("/notes")
+def add_note(): ...          # changes must be sent as JSON, or get 415
+
+@api.post("/files")
+@request_limit(25 * MB)
+@accepts_upload              # a multipart upload, sent with the X-Upload: 1 header
+def upload(): ...
+```
+
+A form on another site can't send JSON or add the `X-Upload` header without
+the browser asking this app first, which it refuses. So this backs up the
+same-site check. The API's errors come back as `{"error": "..."}`.
+
+## Data: `school_apps.store`
+
+`make_store()` gives the app's own Firestore database on Cloud Run
+(`FIRESTORE_DATABASE`, set by setup), or an in-memory stand-in with
+`STORE=memory` for local runs and tests. Both have the same methods: `add`,
+`set`, `get`, `update`, `delete`, `find`, `latest` and `increment`.
+
+The stand-in behaves like Firestore on purpose, so a test that passes means
+the live app works too:
+
+- It refuses what Firestore can't store, such as a `date` without a time, a
+  time without a time zone (use `now()`), a set, a list inside a list, or a
+  document over 1 MiB.
+- What you read is a copy, so changing it doesn't change what's stored.
+- `("field", "==", None)` matches only documents where the field is there and
+  empty. Filters with `<`, `>`, `!=` or `not-in`, and sorting, leave out
+  documents that don't have the field at all.
+- `in` and `not-in` take up to 30 values.
+- Results come in document-ID order unless sorted, with ties broken by ID.
+
+The same tests run against Google's Firestore emulator in CI, so the two
+can't drift apart.
+
+### Indexes
+
+Firestore answers a query on one field, or on several fields that are all
+`==` or `in`, without help. Anything else needs a composite index: an
+`array_contains` together with another filter, a `<` or `>` together with a
+filter on another field, or sorting by one field while filtering on another.
+Without the index, the live app fails with an error.
+
+The stand-in refuses those queries too (`NeedsIndex`), unless the app lists
+the index in `app.yaml`:
+
+```yaml
+indexes:
+  - collection: tasks
+    fields: [project_id, due desc]        # filter on project_id, newest due first
+  - collection: tasks
+    fields: [assignees array, done]       # array_contains on assignees, and done ==
+```
+
+`python3 scripts/setup.py app` creates each listed index in both databases.
+Firestore takes a few minutes to build a new one.
+
 ## Settings
 
 | Variable | Meaning |
@@ -54,6 +140,8 @@ adds security headers that keep the app out of other sites' frames.
 | `ROLES_FILE` | Path to `roles.yaml` (default `roles.yaml`) |
 | `GROUPS` | `cloud-identity` (default) or `none` |
 | `DEV_USER`, `DEV_GROUPS` | Who you are, and which groups you're in, with `SIGN_IN=dev` |
+| `STORE` | `memory` for local runs and tests; otherwise Firestore |
+| `FIRESTORE_DATABASE` | The app's database; the setup script sets it |
 
 ## Google Groups
 

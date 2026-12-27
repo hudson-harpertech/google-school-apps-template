@@ -43,6 +43,14 @@ secrets: []
 # generated_secrets:
 #   - token_encryption_key
 
+# Composite indexes Firestore needs for queries on more than one field (or
+# filtered on one field and sorted by another). Tests refuse such a query
+# until it's listed here; setup creates each one in both databases. A field
+# can end in "desc" (sorted newest first) or "array" (for array_contains).
+# indexes:
+#   - collection: tasks
+#     fields: [project_id, due desc]
+
 # Extra Google APIs the app calls, if any, which setup turns on.
 # apis:
 #   - calendar-json.googleapis.com

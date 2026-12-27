@@ -30,6 +30,18 @@ It also refuses changes (POST, PUT, DELETE...) whose Origin or Referer is
 another site, so a page elsewhere can't use a signed-in person's browser to
 change things here, and adds security headers that stop the app being shown
 inside other sites' frames.
+
+Requests are limited to 2 MB unless the app says otherwise, for the whole app
+(``SchoolApps(app, request_limit=...)``) or for one view::
+
+    @app.post("/api/files")
+    @request_limit(25 * MB)          # an upload
+    def upload(): ...
+
+A JSON API for a front end built in React or similar goes on a blueprint
+passed to ``json_api(bp)``: its changes must be sent as JSON (or, for views
+marked ``@accepts_upload``, as a file upload with an extra header), and its
+errors come back as JSON.
 """
 
 from __future__ import annotations
@@ -49,6 +61,9 @@ from .roles import RolesConfig, User
 
 log = logging.getLogger(__name__)
 EXTENSION = "school_apps"
+MB = 1024 * 1024
+DEFAULT_REQUEST_LIMIT = 2 * MB
+UPLOAD_HEADER = "X-Upload"  # a header pages on other sites can't add without asking first
 
 
 class SetupError(RuntimeError):
@@ -74,9 +89,10 @@ class DevSignIn:
 class SchoolApps:
     def __init__(self, app: Flask | None = None, *, roles: RolesConfig | None = None,
                  sign_in=None, groups: GroupChecker | None = None, environ=None,
-                 check_origin: bool = True, security_headers: bool = True):
+                 check_origin: bool = True, security_headers: bool = True, request_limit: int | None = None):
         self._roles, self._sign_in, self._groups = roles, sign_in, groups
         self.check_origin, self.security_headers = check_origin, security_headers
+        self._request_limit = request_limit
         self._environ = os.environ if environ is None else environ
         if app is not None:
             self.init_app(app)
@@ -110,10 +126,11 @@ class SchoolApps:
         if mode == "dev":
             log.warning("Sign-in is in dev mode: everyone is %s.", self.sign_in.email)
         app.extensions[EXTENSION] = self
-        # Refuse oversized uploads and forms rather than reading them into memory.
-        # (Flask's defaults are None, meaning no limit, so set them unless the app chose its own.)
-        if app.config.get("MAX_CONTENT_LENGTH") is None:
-            app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
+        # Refuse oversized requests rather than reading them into memory. Flask has no
+        # limit by default; this sets one for the app (2 MB unless it chose its own),
+        # and views can allow more with @request_limit.
+        self.request_limit = self._request_limit or app.config.get("MAX_CONTENT_LENGTH") or DEFAULT_REQUEST_LIMIT
+        app.config["MAX_CONTENT_LENGTH"] = self.request_limit
         if app.config.get("MAX_FORM_MEMORY_SIZE") is None:
             app.config["MAX_FORM_MEMORY_SIZE"] = 512 * 1024
         app.before_request(self._load_user)
@@ -123,8 +140,10 @@ class SchoolApps:
         app.register_error_handler(Forbidden, _refusal)
 
     def _load_user(self):
-        limit = current_app.config.get("MAX_CONTENT_LENGTH")
-        if limit and (request.content_length or 0) > limit:
+        view = current_app.view_functions.get(request.endpoint) if request.endpoint else None
+        limit = getattr(view, "request_limit", None) or self.request_limit
+        request.max_content_length = limit  # also stops a body that runs on past what it said
+        if (request.content_length or 0) > limit:
             abort(413)
         try:
             identity = self.sign_in.verify(request.headers.get(ASSERTION_HEADER))
@@ -204,6 +223,60 @@ def require_role(*names: str):
     return decorator
 
 
+def request_limit(size: int):
+    """Let one view take bigger requests than the app's limit (2 MB unless set), e.g. uploads."""
+    if not isinstance(size, int) or size <= 0:
+        raise ValueError("request_limit needs a size in bytes, like 25 * MB.")
+
+    def decorator(view):
+        view.request_limit = size
+        return view
+
+    return decorator
+
+
+def accepts_upload(view):
+    """Mark a json_api view that takes a file upload (multipart form) instead of JSON.
+    The page must send the X-Upload: 1 header, which another site's page can't add."""
+    view.accepts_upload = True
+    return view
+
+
+def json_api(blueprint):
+    """Make a blueprint a JSON API for the app's own front end.
+
+    Changes (POST, PUT, PATCH, DELETE) must arrive as JSON. A form on another site
+    can't send JSON without the browser asking this app first, which it refuses,
+    so this backs up the same-site check. Views marked @accepts_upload take a
+    multipart upload with the X-Upload header instead. Errors come back as JSON
+    ({"error": "..."}) rather than HTML pages.
+    """
+    from werkzeug.exceptions import HTTPException
+
+    @blueprint.before_request
+    def _json_only():
+        if request.method in SAFE_METHODS:
+            return None
+        view = current_app.view_functions.get(request.endpoint)
+        if getattr(view, "accepts_upload", False):
+            if request.headers.get(UPLOAD_HEADER) != "1" or not request.mimetype == "multipart/form-data":
+                return jsonify(error="Send files from the app's own pages."), 415
+            return None
+        if not request.is_json and (request.content_length or request.mimetype):
+            return jsonify(error="Send changes as JSON."), 415
+        return None
+
+    @blueprint.errorhandler(HTTPException)
+    def _as_json(error):
+        message = MESSAGES.get(error.code) or {
+            404: "Not found.", 405: "That isn't allowed here.", 413: "That's too big to send.",
+            415: "Send changes as JSON.",
+        }.get(error.code) or error.description or error.name
+        return jsonify(error=message), error.code
+
+    return blueprint
+
+
 MESSAGES = {
     401: "You're not signed in. Open the app from its link so Google can sign you in.",
     403: "You're signed in, but you don't have access to this. Ask the app's owner if you need it.",
@@ -212,6 +285,8 @@ MESSAGES = {
 
 def _refusal(error):
     code = error.code
+    if code not in MESSAGES:
+        return error
     if request.accept_mimetypes.best == "application/json" or request.path.startswith("/api/"):
         return jsonify(error=MESSAGES[code]), code
     return (f"<!doctype html><meta charset=utf-8><title>No access</title>"

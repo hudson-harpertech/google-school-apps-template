@@ -56,6 +56,38 @@ jobs:
           bad=$(grep -hE '^\s*-?\s*uses:' .github/workflows/*.yml | grep -vE '@[0-9a-f]{40}( |$)' || true)
           if [ -n "$bad" ]; then echo "Not pinned to a commit:"; echo "$bad"; exit 1; fi
 
+  firestore:
+    name: Store matches Firestore
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - run: pip install --require-hashes --no-deps -r requirements.txt -r requirements-dev.txt
+      # Google's own Firestore emulator, from Google's signed apt packages. It runs
+      # the store's tests a second time against the real thing.
+      - name: Start Google's Firestore emulator
+        run: |
+          set -euo pipefail
+          if ! apt-cache policy 2>/dev/null | grep -q packages.cloud.google.com; then
+            curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg | sudo gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg
+            echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \
+              | sudo tee /etc/apt/sources.list.d/google-cloud-sdk.list
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq google-cloud-cli google-cloud-cli-firestore-emulator
+          export JAVA_HOME="${JAVA_HOME_21_X64:-$JAVA_HOME}" PATH="${JAVA_HOME_21_X64:-$JAVA_HOME}/bin:$PATH"
+          nohup gcloud emulators firestore start --host-port=127.0.0.1:8681 > /tmp/emulator.log 2>&1 &
+          for i in $(seq 1 90); do curl -s -o /dev/null 127.0.0.1:8681 && exit 0; sleep 1; done
+          cat /tmp/emulator.log; exit 1
+      - run: python -m pytest -q platform/tests/test_store.py
+        env: { PYTHONPATH: platform/src, FIRESTORE_EMULATOR_HOST: "127.0.0.1:8681", GOOGLE_CLOUD_PROJECT: demo-school-apps }
+
   vulnerabilities:
     name: Known vulnerabilities
     runs-on: ubuntu-latest

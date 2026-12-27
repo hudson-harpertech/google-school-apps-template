@@ -46,6 +46,8 @@ APIS = ["run.googleapis.com", "cloudbuild.googleapis.com", "artifactregistry.goo
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,20}[a-z0-9]$")
 SECRET = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 API = re.compile(r"^[a-z][a-z0-9-]{1,60}\.googleapis\.com$")
+COLLECTION = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")
+INDEX_FIELD = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,199}( (asc|desc|array))?$")
 EMAIL = re.compile(r"^[^@\s:]+@[^@\s]+\.[a-z]{2,}$")
 MEMBER = re.compile(r"^((user|group):[^@\s]+@[^@\s]+\.[a-z]{2,}|domain:[a-z0-9.-]+\.[a-z]{2,})$")
 EXAMPLE_DOMAIN = "school.org"
@@ -99,6 +101,7 @@ class AppConfig:
     about: dict[str, tuple[str, str]] = field(default_factory=dict)  # name: (what it's for, where the steps are)
     student_data: bool = False
     apis: list[str] = field(default_factory=list)
+    indexes: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)  # (collection, fields)
 
     @classmethod
     def load(cls, path: Path = ROOT / "app.yaml") -> "AppConfig":
@@ -136,10 +139,18 @@ class AppConfig:
         for a in apis:
             if not API.match(str(a)):
                 raise SetupError(f"app.yaml: {a!r} should be a Google API name, like calendar-json.googleapis.com.")
+        indexes = []
+        for entry in data.get("indexes") or []:
+            collection = str((entry or {}).get("collection") or "")
+            fields = tuple(" ".join(str(f).split()) for f in (entry or {}).get("fields") or [])
+            if not COLLECTION.match(collection) or len(fields) < 2 or not all(INDEX_FIELD.match(f) for f in fields):
+                raise SetupError(f"app.yaml: index {entry!r} needs a collection and two or more fields, each a "
+                                 "name, optionally followed by asc, desc or array.")
+            indexes.append((collection, fields))
         return cls(name=name, title=str(data.get("title") or name), owner=str(data["owner"]),
                    region=str(data["region"]), access=list(access), preview_access=list(preview),
                    secrets=list(secrets) + list(generated), generated=list(generated), about=about,
-                   student_data=bool(data.get("student_data")), apis=list(apis))
+                   student_data=bool(data.get("student_data")), apis=list(apis), indexes=indexes)
 
     def explain(self, name: str) -> list[str]:
         """Plain lines saying what a secret is for and where the steps to get it are."""
@@ -347,7 +358,36 @@ def service_accounts(cloud: Cloud, n: Names, cfg: AppConfig):
                 cloud.do("iam", "service-accounts", "create", email.split("@")[0], f"--display-name={title}")
 
 
-def databases(cloud: Cloud, n: Names):
+def index_flags(fields: tuple[str, ...]) -> list[str]:
+    flags = []
+    for f in fields:
+        name, _, how = f.partition(" ")
+        flags.append(f"--field-config=field-path={name}," +
+                     ("array-config=contains" if how == "array" else f"order={'descending' if how == 'desc' else 'ascending'}"))
+    return flags
+
+
+def indexes(cloud: Cloud, n: Names, cfg: AppConfig):
+    say("  Indexes from app.yaml (Firestore builds each in a few minutes; existing ones are kept):")
+    for env in ENVS:
+        db = f"--database={n.database(env)}"
+        have = cloud.json("firestore", "indexes", "composite", "list", db) or []
+        existing = {(i.get("name", "").split("/collectionGroups/")[-1].split("/")[0],
+                     tuple(sorted(json.dumps(f, sort_keys=True) for f in i.get("fields", []) if f.get("fieldPath") != "__name__")))
+                    for i in have}
+        for collection, fields in cfg.indexes:
+            want = []
+            for f in fields:
+                name, _, how = f.partition(" ")
+                want.append(json.dumps({"fieldPath": name, **({"arrayConfig": "CONTAINS"} if how == "array" else
+                                        {"order": "DESCENDING" if how == "desc" else "ASCENDING"})}, sort_keys=True))
+            if (collection, tuple(sorted(want))) in existing:
+                continue
+            cloud.do("firestore", "indexes", "composite", "create", db, f"--collection-group={collection}",
+                     "--query-scope=collection", *index_flags(fields), "--async", check=False)
+
+
+def databases(cloud: Cloud, n: Names, cfg: AppConfig | None = None):
     step("Databases (each copy reaches only its own)")
     for env in ENVS:
         db = f"--database={n.database(env)}"
@@ -362,6 +402,8 @@ def databases(cloud: Cloud, n: Names):
                  f"--condition=expression={n.database_condition(env)},title=only-{n.database(env)}",
                  "--format=none")
     live = f"--database={n.database('live')}"
+    if cfg.indexes:
+        indexes(cloud, n, cfg)
     if not cloud.query("firestore", "backups", "schedules", "list", live, "--format=value(name)")[1].strip():
         say("  Daily backups of the live database, kept for 14 days:")
         cloud.do("firestore", "backups", "schedules", "create", live, "--recurrence=daily", "--retention=14d")
@@ -581,7 +623,7 @@ def cmd_app(cloud: Cloud, args):
         cloud.do("services", "enable", *cfg.apis)
     registries(cloud, n)
     service_accounts(cloud, n, cfg)
-    databases(cloud, n)
+    databases(cloud, n, cfg)
     secrets(cloud, n, cfg)
     services(cloud, n, cfg)
     access(cloud, n, cfg)
