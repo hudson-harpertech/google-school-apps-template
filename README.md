@@ -67,7 +67,7 @@ Tailwind, already set up to work within the app's strict security headers.
 Files marked "Template" come from this repo; a monthly workflow opens a pull
 request in each school's copy when they have a new release.
 
-More: [SECURITY.md](SECURITY.md) (what could go wrong and what stops it) · [docs/GITHUB.md](docs/GITHUB.md) · [docs/MAINTAINING.md](docs/MAINTAINING.md)
+More: [SECURITY.md](SECURITY.md) (what could go wrong and what stops it) · [docs/GITHUB.md](docs/GITHUB.md) · [docs/GOOGLE.md](docs/GOOGLE.md) (people connecting their Google accounts) · [docs/MAINTAINING.md](docs/MAINTAINING.md)
 
 ## License
 

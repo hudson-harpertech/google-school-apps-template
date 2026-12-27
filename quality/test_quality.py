@@ -58,7 +58,8 @@ def pages() -> list[str]:
     app = make_app()
     found = sorted({r.rule for r in app.url_map.iter_rules()
                     if "GET" in r.methods and not r.arguments and r.endpoint != "static"
-                    and not r.rule.startswith("/api/")})
+                    and not r.rule.startswith("/api/")
+                    and not r.endpoint.startswith("google.")})  # trips to Google's sign-in, not pages
     skipped = {s["path"] if isinstance(s, dict) else s for s in SETTINGS.get("skip") or []}
     listed = [p for p in SETTINGS.get("pages") or [] if p not in found]
     return [p for p in found + listed if p not in skipped]
