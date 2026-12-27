@@ -380,3 +380,21 @@ def test_access_can_be_a_whole_domain(tmp_path, monkeypatch):
     cfg = setup.AppConfig.parse({**GOOD, "access": ["domain:example.edu"]})
     assert cfg.access == ["domain:example.edu"]
     assert setup.AppConfig.parse({**GOOD, "access": ["domain:school.org"]}).placeholders() == ["domain:school.org"]
+
+
+def test_indexes_from_app_yaml(monkeypatch):
+    for bad in ({"collection": "tasks", "fields": ["a"]}, {"collection": "tasks", "fields": ["a", "b; rm -rf"]},
+                {"collection": "a b", "fields": ["a", "b"]}):
+        with pytest.raises(setup.SetupError, match="index"):
+            setup.AppConfig.parse({**GOOD, "indexes": [bad]})
+    wanted = {**GOOD, "indexes": [{"collection": "tasks", "fields": ["people array", "due desc"]}]}
+    monkeypatch.setattr(setup.AppConfig, "load", classmethod(lambda cls, path=None: cls.parse(wanted)))
+    cloud = setup.Cloud("demo-project", dry_run=True)
+    args = setup.argparse.Namespace(command="app", name=None, project="demo-project", project_number="42",
+                                    repo="school/hello", which="both", dry_run=True, yes=True, allow_unreviewed=False)
+    setup.cmd_app(cloud, args)
+    made = [" ".join(c) for c in cloud.done if "indexes composite create" in " ".join(c)]
+    assert len(made) == 2  # live and preview
+    for env, c in zip(("live", "preview"), made):
+        assert f"--database=hello-school-{env}" in c and "--collection-group=tasks" in c
+        assert "field-path=people,array-config=contains" in c and "field-path=due,order=descending" in c

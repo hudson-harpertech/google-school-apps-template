@@ -21,7 +21,7 @@ from flask import Flask  # noqa: E402
 
 from school_apps.flask import SchoolApps  # noqa: E402
 
-from .store import make_store  # noqa: E402
+from .store import load_indexes, make_store  # noqa: E402
 from .views import bp  # noqa: E402
 
 
@@ -33,6 +33,6 @@ def create_app(environ=None, store=None) -> Flask:
     env = dict(environ)
     env.setdefault("ROLES_FILE", str(ROOT / "roles.yaml"))
     SchoolApps(app, environ=env)
-    app.extensions["store"] = store or make_store(environ)
+    app.extensions["store"] = store or make_store(environ, load_indexes(info.get("indexes")))
     app.register_blueprint(bp)
     return app
