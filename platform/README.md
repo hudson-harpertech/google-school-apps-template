@@ -86,6 +86,33 @@ A form on another site can't send JSON or add the `X-Upload` header without
 the browser asking this app first, which it refuses. So this backs up the
 same-site check. The API's errors come back as `{"error": "..."}`.
 
+## People's own Google accounts: `school_apps.google`
+
+For an app that does things in each person's own Google account (their
+calendar, Docs in their Drive). Each person connects once at
+`/google/connect`; the app keeps their permission, encrypted with a key only
+it has and tied to their email, until they disconnect.
+
+```python
+google = current_app.extensions.get("google")      # None until IT sets it up
+if google and google.has(current_user.email, CALENDAR):
+    google.request(current_user.email, "GET", "https://www.googleapis.com/calendar/v3/...")
+```
+
+- It asks only for the permissions listed under `google_connect:` in
+  `app.yaml`, each with what it's for. `missing(email)` lists any someone
+  hasn't given, so the app can offer "Connect again".
+- Connecting uses a one-time state, tied to the person, that runs out after 10
+  minutes, plus PKCE. `?then=` only returns to an address inside the app.
+- `request()` only calls Google's own API addresses, so a permission can't be
+  sent anywhere else. It refreshes access as needed, and notices when someone
+  withdraws the permission in their Google account.
+- `google_routes()` gives `/google/connect`, `/google/callback` and
+  `/google/disconnect` (a POST, from the app's own pages).
+
+`python3 scripts/setup.py google` prints the steps in Google with this app's
+exact addresses and permissions. See [docs/GOOGLE.md](../docs/GOOGLE.md).
+
 ## Data: `school_apps.store`
 
 `make_store()` gives the app's own Firestore database on Cloud Run
@@ -142,6 +169,7 @@ Firestore takes a few minutes to build a new one.
 | `GROUPS` | `cloud-identity` (default) or `none` |
 | `DEV_USER`, `DEV_GROUPS` | Who you are, and which groups you're in, with `SIGN_IN=dev` |
 | `STORE` | `memory` for local runs and tests; otherwise Firestore |
+| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_TOKEN_KEY` | People's Google connections, when `app.yaml` has `google_connect`; setup makes them |
 | `FIRESTORE_DATABASE` | The app's database; the setup script sets it |
 
 ## Google Groups
