@@ -12,3 +12,10 @@ deploy
 docs
 scripts
 *.md
+# Built inside the container (see the Dockerfile), never copied in; and things
+# that aren't part of the app.
+web/node_modules
+web/.build
+app/static/dist
+starters
+quality

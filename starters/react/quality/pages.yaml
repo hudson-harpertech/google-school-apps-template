@@ -1,0 +1,14 @@
+# What the quality check opens, and who it signs in as. It finds every page
+# with a plain address (no parts to fill in, not under /api/) by itself. The
+# front end's screens all share one address pattern, so list each one here.
+
+sign_in_as: owner@school.org        # someone who can see everything, in the roles file below
+groups: [staff@school.org]
+roles_file: tests/roles.test.yaml
+
+pages:
+  - /about
+  - /no-such-page        # the "There's no page here" screen
+
+# Pages to leave out, with the reason.
+skip: []

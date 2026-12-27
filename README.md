@@ -36,17 +36,26 @@ school's Google Cloud yet. Try it in a test project first.
 ## Start an app
 
 1. On GitHub, choose **Use this template** to make your app's repo.
-2. Follow [docs/SETUP.md](docs/SETUP.md) (IT, about 30 minutes).
-3. Give the app's owner [docs/OWNERS.md](docs/OWNERS.md).
+2. Choose how its pages are made, once: `python3 scripts/starter.py react`
+   for a React front end (best for anything app-like: lists you filter,
+   panels, things that change without reloading), or
+   `python3 scripts/starter.py plain` to keep simple HTML pages. Commit the
+   result in a pull request. Asking Claude to do this is fine.
+3. Follow [docs/SETUP.md](docs/SETUP.md) (IT, about 30 minutes).
+4. Give the app's owner [docs/OWNERS.md](docs/OWNERS.md).
 
 The example app is an announcements board: everyone with access can read,
-staff can post, and the owner can delete. Replace it with your own.
+staff can post, and the owner can delete. Replace it with your own. The
+React version uses [shadcn/ui](https://ui.shadcn.com) components and
+Tailwind, already set up to work within the app's strict security headers.
 
 ## What's here
 
 | Path | What it is | Who changes it |
 | --- | --- | --- |
 | `app/`, `tests/` | The app, its tests, and made-up data for trying it (`app/demo.py`) | Owner, through Claude |
+| `web/` | The React front end, if the app chose one (see `web/README.md`) | Owner, through Claude |
+| `starters/` | The React starter, until the app chooses (`scripts/starter.py`) | Template |
 | `quality/` | The quality check: a browser opens every page on a desktop and a phone, in light and dark | Owner, through Claude |
 | `app.yaml` | Name, owner, who can open it, secrets | IT approves |
 | `roles.yaml` | Roles inside the app | IT approves |

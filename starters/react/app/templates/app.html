@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>{{ config.APP_TITLE }}</title>
+  <link rel="icon" href="{{ url_for('static', filename='icon.svg') }}" type="image/svg+xml">
+  {% if bundle %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='dist/' ~ bundle.css) }}">
+  <script type="module" src="{{ url_for('static', filename='dist/' ~ bundle.js) }}"></script>
+  {% endif %}
+</head>
+<body>
+  <div id="root" data-title="{{ config.APP_TITLE }}"></div>
+  {% if not bundle %}<p>The front end hasn't been built yet. In web/, run <code>npm ci --ignore-scripts</code> and <code>npm run build</code>.</p>{% endif %}
+  <noscript><p>{{ config.APP_TITLE }} needs JavaScript turned on.</p></noscript>
+</body>
+</html>

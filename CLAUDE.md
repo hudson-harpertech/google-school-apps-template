@@ -33,6 +33,11 @@ words, and say what they'll see.
 ## Where things are
 
 - `app/views.py` pages · `app/templates/` HTML · `app/static/` CSS
+- `web/` the React front end, if the app has one: read `web/README.md` before
+  changing it, and run `cd web && npm ci --ignore-scripts && npm run check &&
+  npm run build` after. `app/api.py` is the JSON API it calls. A new app
+  still has `starters/`: `python3 scripts/starter.py react` (or `plain`)
+  chooses, once, if the person asks.
 - `app/store.py` data (Firestore live, in memory locally and in tests). The
   in-memory copy behaves like Firestore, so trust a test that fails there:
   for example a query that needs an index (list it under `indexes:` in

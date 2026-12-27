@@ -97,6 +97,81 @@ jobs:
       - run: python -m pytest -q platform/tests/test_store.py
         env: { PYTHONPATH: platform/src, FIRESTORE_EMULATOR_HOST: "127.0.0.1:8681", GOOGLE_CLOUD_PROJECT: demo-school-apps }
 
+  # What this repo has, for the jobs below that only some apps need.
+  look:
+    name: What's here
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      web: ${{ steps.look.outputs.web }}
+      starter: ${{ steps.look.outputs.starter }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: look
+        run: |
+          echo "web=$([ -f web/package.json ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+          echo "starter=$([ -f starters/react/web/package.json ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+
+  web:
+    name: Front end
+    # Apps with a React front end (web/) only.
+    needs: look
+    if: needs.look.outputs.web == 'yes'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Packages must match web/package-lock.json's fingerprints, and none may run install scripts.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: web
+      - run: npm run check && npm run build
+        working-directory: web
+      - name: Check the front end's packages against known vulnerabilities
+        run: npm audit --omit=dev --audit-level=moderate
+        working-directory: web
+
+  react-starter:
+    name: React starter
+    # In the template, and in a new app until it chooses with scripts/starter.py.
+    needs: look
+    if: needs.look.outputs.starter == 'yes'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - run: pip install --require-hashes --no-deps -r requirements.txt -r requirements-dev.txt
+      - name: Make a React app from the starter, in a copy
+        run: cp -R . /tmp/react-app && cd /tmp/react-app && python3 scripts/starter.py react
+      - run: npm ci --ignore-scripts --no-audit --no-fund && npm run check && npm run build && npm audit --omit=dev --audit-level=moderate
+        working-directory: /tmp/react-app/web
+      - run: python -m pytest -q tests
+        working-directory: /tmp/react-app
+        env: { SIGN_IN: dev, DEV_USER: test@example.org, STORE: memory }
+      - run: python -m playwright install --with-deps chromium
+      - name: Quality check of the React app
+        run: python -m pytest -q quality
+        working-directory: /tmp/react-app
+      - name: Keep the screenshots with this run
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: react-starter-screenshots
+          path: /tmp/react-app/quality/screenshots/
+          if-no-files-found: ignore
+          retention-days: 14
+
   quality:
     name: Quality check
     runs-on: ubuntu-latest
@@ -112,6 +187,9 @@ jobs:
       - run: pip install --require-hashes --no-deps -r requirements.txt -r requirements-dev.txt
       - name: Get the browser
         run: python -m playwright install --with-deps chromium
+      - name: Build the front end, if the app has one
+        if: hashFiles('web/package.json') != ''
+        run: cd web && npm ci --ignore-scripts --no-audit --no-fund && npm run build
       - name: Open every page on a desktop and a phone, in light and dark
         run: python -m pytest -q quality
       - name: Keep the screenshots with this run
