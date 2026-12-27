@@ -1,0 +1,15 @@
+# What the quality check opens, and who it signs in as. It finds every page
+# with a plain address (no parts to fill in, not under /api/) by itself;
+# list others here, with real values from app/demo.py's made-up data.
+
+sign_in_as: owner@school.org        # someone who can see everything, in the roles file below
+groups: [staff@school.org]
+roles_file: tests/roles.test.yaml
+
+pages: []
+#  - /announcements/abc123
+
+# Pages to leave out, with the reason.
+skip: []
+#  - path: /export
+#    why: downloads a file rather than showing a page

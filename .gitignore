@@ -9,3 +9,4 @@ dist/
 .env
 deploy/env.yaml
 *.local.yaml
+quality/screenshots/

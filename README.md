@@ -28,6 +28,10 @@ school's Google Cloud yet. Try it in a test project first.
   `roles.yaml` that only IT can approve changes to.
 - **Each copy keeps its own data.** Live and preview run as separate service
   accounts with separate databases, secrets and deploy accounts.
+- **Every change is looked at in a browser.** Each pull request opens every
+  page on a desktop and a phone, in light and dark, and fails on errors,
+  sideways scrolling and accessibility problems. The screenshots stay with
+  the run.
 
 ## Start an app
 
@@ -42,7 +46,8 @@ staff can post, and the owner can delete. Replace it with your own.
 
 | Path | What it is | Who changes it |
 | --- | --- | --- |
-| `app/`, `tests/` | The app | Owner, through Claude |
+| `app/`, `tests/` | The app, its tests, and made-up data for trying it (`app/demo.py`) | Owner, through Claude |
+| `quality/` | The quality check: a browser opens every page on a desktop and a phone, in light and dark | Owner, through Claude |
 | `app.yaml` | Name, owner, who can open it, secrets | IT approves |
 | `roles.yaml` | Roles inside the app | IT approves |
 | `platform/` | `school-apps`, the sign-in and roles library | Template |

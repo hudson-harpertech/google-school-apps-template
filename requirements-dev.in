@@ -4,3 +4,8 @@
 
 pytest>=8
 pip-audit>=2.7
+
+# The quality check (quality/): a real browser opens every page. Test-only:
+# none of this goes into the app's container.
+playwright>=1.65,<1.66
+axe-playwright-python>=0.1.10   # only for the axe accessibility checker it carries (axe.min.js)
