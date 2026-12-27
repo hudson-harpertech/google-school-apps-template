@@ -34,5 +34,8 @@ def create_app(environ=None, store=None) -> Flask:
     env.setdefault("ROLES_FILE", str(ROOT / "roles.yaml"))
     SchoolApps(app, environ=env)
     app.extensions["store"] = store or make_store(environ, load_indexes(info.get("indexes")))
+    if store is None and environ.get("DEMO") == "1" and environ.get("STORE") == "memory":
+        from .demo import fill  # made-up data for local runs; never on Cloud Run's real database
+        fill(app.extensions["store"])
     app.register_blueprint(bp)
     return app
