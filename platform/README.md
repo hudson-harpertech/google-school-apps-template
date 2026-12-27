@@ -102,7 +102,8 @@ the live app works too:
 - What you read is a copy, so changing it doesn't change what's stored.
 - `("field", "==", None)` matches only documents where the field is there and
   empty. Filters with `<`, `>`, `!=` or `not-in`, and sorting, leave out
-  documents that don't have the field at all.
+  documents that don't have the field at all; `!=` and `not-in` leave out
+  empty ones too.
 - `in` and `not-in` take up to 30 values.
 - Results come in document-ID order unless sorted, with ties broken by ID.
 

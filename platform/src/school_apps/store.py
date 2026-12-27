@@ -15,7 +15,7 @@ Like Firestore, it
 - hands back copies, so changing what you read doesn't change what's stored;
 - matches ``("field", "==", None)`` only where the field is there and empty,
   and leaves out documents that don't have a field you filter on with <, >,
-  != or not-in, or sort by;
+  != or not-in, or sort by (!= and not-in leave out empty ones too);
 - refuses ``in`` and ``not-in`` lists of more than 30 values;
 - refuses queries Firestore can only answer with a composite index, unless
   the app lists that index (app.yaml ``indexes:``, which setup creates).
@@ -230,7 +230,8 @@ def _matches(doc: dict, filters: Iterable[Filter]) -> bool:
             if have is _MISSING or not _same(have, value):
                 return False
         elif op == "!=":
-            if have is _MISSING or _same(have, value):
+            # Like not-in, != leaves out documents where the field is missing or empty.
+            if have is _MISSING or (have is None and value is not None) or _same(have, value):
                 return False
         elif op == "in":
             if have is _MISSING or not any(_same(have, v) for v in value):

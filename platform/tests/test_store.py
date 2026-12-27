@@ -70,7 +70,10 @@ def test_null_matches_only_a_field_that_is_there_and_empty(store):
 
 def test_range_and_sort_leave_out_missing_fields(store):
     seed(store)
-    assert keys(store.find("tasks", ("project", "!=", "p1"))) == ["c"]  # d has no project
+    store.set("tasks", "e", {"title": "E", "project": "p2", "people": [], "done": False})
+    assert keys(store.find("tasks", ("project", "!=", "p1"))) == ["e"]  # not c (empty) or d (missing)
+    assert keys(store.find("tasks", ("project", "!=", None))) == ["a", "b", "e"]
+    store.delete("tasks", "e")
     # Null sorts first, ties go by document ID, and d (no project) is left out.
     assert [d["id"] for d in store.find("tasks", order_by="project")] == ["c", "a", "b"]
     assert keys(store.find("tasks", ("due", ">=", "2026-09-02"))) == ["a"]  # null and missing aren't text
