@@ -97,10 +97,29 @@ jobs:
       - run: python -m pytest -q platform/tests/test_store.py
         env: { PYTHONPATH: platform/src, FIRESTORE_EMULATOR_HOST: "127.0.0.1:8681", GOOGLE_CLOUD_PROJECT: demo-school-apps }
 
+  # What this repo has, for the jobs below that only some apps need.
+  look:
+    name: What's here
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      web: ${{ steps.look.outputs.web }}
+      starter: ${{ steps.look.outputs.starter }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: look
+        run: |
+          echo "web=$([ -f web/package.json ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+          echo "starter=$([ -f starters/react/web/package.json ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+
   web:
     name: Front end
     # Apps with a React front end (web/) only.
-    if: hashFiles('web/package.json') != ''
+    needs: look
+    if: needs.look.outputs.web == 'yes'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -120,7 +139,8 @@ jobs:
   react-starter:
     name: React starter
     # In the template, and in a new app until it chooses with scripts/starter.py.
-    if: hashFiles('starters/react/web/package.json') != ''
+    needs: look
+    if: needs.look.outputs.starter == 'yes'
     runs-on: ubuntu-latest
     permissions:
       contents: read
