@@ -10,3 +10,6 @@ dist/
 deploy/env.yaml
 *.local.yaml
 quality/screenshots/
+node_modules/
+.build/
+app/static/dist/

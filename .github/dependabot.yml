@@ -23,3 +23,10 @@ updates:
     cooldown: { default-days: 5 }
     groups:
       actions: { patterns: ["*"] }
+  # The React starter's packages (scripts/starter.py react moves this to /web).
+  - package-ecosystem: npm
+    directory: /starters/react/web
+    schedule: { interval: weekly }
+    cooldown: { default-days: 14 }
+    groups:
+      web: { patterns: ["*"] }

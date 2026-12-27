@@ -1,0 +1,3 @@
+/* Inter, served from this app (no outside fonts), then everything Tailwind made. */
+@import "@fontsource-variable/inter/index.css";
+@import "../../.build/tailwind.css";
