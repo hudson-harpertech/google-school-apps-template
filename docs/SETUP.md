@@ -189,6 +189,11 @@ the pull request, and only people in `preview_access` can open them.
   prompt, and it never goes to GitHub. The app works without them. Keys
   listed under `generated_secrets` in `app.yaml` are made by setup, so there's
   nothing to type.
+- **People connecting their Google accounts:** if `app.yaml` has a
+  `google_connect` section, run `python3 scripts/setup.py google`. It lists
+  each step in Google with this app's exact addresses and permissions to
+  paste (about 10 minutes; see [GOOGLE.md](GOOGLE.md)). Until then the app
+  works, just without those features.
 - **Preview links on pull requests:** make a fine-grained GitHub token for
   this repo only, with **Pull requests: read and write**, and run
   `python3 scripts/setup.py secret github-comment-token`. Without it, each

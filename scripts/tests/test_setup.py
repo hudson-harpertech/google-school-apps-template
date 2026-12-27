@@ -398,3 +398,37 @@ def test_indexes_from_app_yaml(monkeypatch):
     for env, c in zip(("live", "preview"), made):
         assert f"--database=hello-school-{env}" in c and "--collection-group=tasks" in c
         assert "field-path=people,array-config=contains" in c and "field-path=due,order=descending" in c
+
+
+CAL = "https://www.googleapis.com/auth/calendar.app.created"
+
+
+def test_google_connect_brings_its_secrets(monkeypatch):
+    cfg = setup.AppConfig.parse({**GOOD, "google_connect": {"scopes": [{"scope": CAL, "for": "your calendar"}]}})
+    assert {"google_oauth_client_id", "google_oauth_client_secret", "google_token_key"} <= set(cfg.secrets)
+    assert cfg.generated == ["google_token_key"] and cfg.google_scopes == [(CAL, "your calendar")]
+    assert any("setup.py google" in line for line in cfg.explain("google_oauth_client_id"))
+    for bad in ({"scope": "calendar", "for": "x"}, {"scope": CAL}, {"scope": CAL + "; rm -rf /", "for": "x"}):
+        with pytest.raises(setup.SetupError, match="google_connect"):
+            setup.AppConfig.parse({**GOOD, "google_connect": {"scopes": [bad]}})
+    with pytest.raises(setup.SetupError, match="comes with google_connect"):
+        setup.AppConfig.parse({**GOOD, "secrets": ["google_token_key"],
+                               "google_connect": {"scopes": [{"scope": CAL, "for": "x"}]}})
+
+
+def test_google_command_prints_the_exact_addresses_and_permissions(monkeypatch, capsys):
+    wanted = {**GOOD, "google_connect": {"scopes": [{"scope": CAL, "for": "your calendar"}]}}
+    monkeypatch.setattr(setup.AppConfig, "load", classmethod(lambda cls, path=None: cls.parse(wanted)))
+    cloud = setup.Cloud("demo-project", dry_run=True)
+    urls = {"hello-school": "https://hello-school-42.us-west1.run.app",
+            "hello-school-preview": "https://hello-school-preview-42.us-west1.run.app"}
+    monkeypatch.setattr(cloud, "query", lambda *a: (0, urls.get(a[3], "")) if a[:3] == ("run", "services", "describe") else (1, ""))
+    args = setup.argparse.Namespace(command="google", name=None, project="demo-project", project_number="42",
+                                    repo="school/hello", which="both", dry_run=True, yes=True, allow_unreviewed=False)
+    assert setup.cmd_google(cloud, args) == 0
+    out = capsys.readouterr().out
+    assert "https://hello-school-42.us-west1.run.app/google/callback" in out
+    assert "https://hello-school-preview-42.us-west1.run.app/google/callback" in out
+    assert CAL in out and "your calendar" in out and "Internal" in out
+    assert "setup.py secret google_oauth_client_secret" in out
+    assert not cloud.done  # it only reads

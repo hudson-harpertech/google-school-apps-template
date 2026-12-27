@@ -5,6 +5,7 @@
     python3 scripts/setup.py app             once per app, and again after app.yaml changes
     python3 scripts/setup.py access          only update who can open the app, from app.yaml
     python3 scripts/setup.py secret NAME     set a secret's value (it asks for the value)
+    python3 scripts/setup.py google          what to set up in Google for people to connect their accounts
     python3 scripts/setup.py check           test that everything is in place
     python3 scripts/setup.py remove          take the app offline (its data is kept)
 
@@ -46,6 +47,8 @@ APIS = ["run.googleapis.com", "cloudbuild.googleapis.com", "artifactregistry.goo
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,20}[a-z0-9]$")
 SECRET = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 API = re.compile(r"^[a-z][a-z0-9-]{1,60}\.googleapis\.com$")
+GOOGLE_SCOPE = re.compile(r"^(https://www\.googleapis\.com/auth/[a-z0-9._/-]{2,100}|openid|email|profile)$")
+GOOGLE_SECRETS = ("google_oauth_client_id", "google_oauth_client_secret", "google_token_key")
 COLLECTION = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")
 INDEX_FIELD = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,199}( (asc|desc|array))?$")
 EMAIL = re.compile(r"^[^@\s:]+@[^@\s]+\.[a-z]{2,}$")
@@ -102,6 +105,7 @@ class AppConfig:
     student_data: bool = False
     apis: list[str] = field(default_factory=list)
     indexes: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)  # (collection, fields)
+    google_scopes: list[tuple[str, str]] = field(default_factory=list)  # (scope, what it's for)
 
     @classmethod
     def load(cls, path: Path = ROOT / "app.yaml") -> "AppConfig":
@@ -147,10 +151,32 @@ class AppConfig:
                 raise SetupError(f"app.yaml: index {entry!r} needs a collection and two or more fields, each a "
                                  "name, optionally followed by asc, desc or array.")
             indexes.append((collection, fields))
+        google_scopes = []
+        for entry in ((data.get("google_connect") or {}).get("scopes") or []):
+            scope, why = str((entry or {}).get("scope") or ""), plain_text((entry or {}).get("for"))
+            if not GOOGLE_SCOPE.match(scope):
+                raise SetupError(f"app.yaml google_connect: {scope!r} should be a Google permission, like "
+                                 "https://www.googleapis.com/auth/calendar.app.created.")
+            if not why:
+                raise SetupError(f"app.yaml google_connect: say what {scope} is for, under for:.")
+            google_scopes.append((scope, why))
+        if google_scopes:
+            # People connecting their own Google accounts needs the app's OAuth client and a key
+            # that encrypts each person's permission. Setup adds them; app.yaml needn't list them.
+            for s in GOOGLE_SECRETS:
+                if s in secrets or s in generated:
+                    raise SetupError(f"app.yaml: {s} comes with google_connect; don't list it under secrets.")
+            secrets += ["google_oauth_client_id", "google_oauth_client_secret"]
+            generated += ["google_token_key"]
+            about["google_oauth_client_id"] = ("letting people connect their Google accounts (with the client secret)",
+                                               "python3 scripts/setup.py google, and docs/GOOGLE.md")
+            about["google_oauth_client_secret"] = ("letting people connect their Google accounts (with the client ID)",
+                                                   "python3 scripts/setup.py google, and docs/GOOGLE.md")
         return cls(name=name, title=str(data.get("title") or name), owner=str(data["owner"]),
                    region=str(data["region"]), access=list(access), preview_access=list(preview),
                    secrets=list(secrets) + list(generated), generated=list(generated), about=about,
-                   student_data=bool(data.get("student_data")), apis=list(apis), indexes=indexes)
+                   student_data=bool(data.get("student_data")), apis=list(apis), indexes=indexes,
+                   google_scopes=google_scopes)
 
     def explain(self, name: str) -> list[str]:
         """Plain lines saying what a secret is for and where the steps to get it are."""
@@ -685,6 +711,9 @@ def next_steps(n: Names, cfg: AppConfig, roles_text: str, cloud: Cloud | None = 
         for line in cfg.explain(s):
             say(f"      {line}")
         say(f"      Then: python3 scripts/setup.py secret {s}")
+    if cfg.google_scopes:
+        say("  - People connecting their Google accounts: python3 scripts/setup.py google lists every step,")
+        say("    with the exact addresses and permissions to paste into Google.")
     say("  - Let previews comment their link on pull requests, with a fine-grained GitHub token")
     say("    (this repo only, Pull requests: read and write): python3 scripts/setup.py secret github-comment-token")
     say("  - If you haven't yet: put your IT person or team in .github/CODEOWNERS and turn on the branch")
@@ -695,6 +724,54 @@ def cmd_access(cloud: Cloud, args):
     require_reviewed_code(args)
     cfg = AppConfig.load()
     access(cloud, setup_names(cloud, cfg, args), cfg)
+
+
+def service_address(cloud: Cloud, n: Names, env: str) -> str:
+    code, out = cloud.query("run", "services", "describe", n.service(env), f"--region={n.region}",
+                            "--format=value(status.url)")
+    return out.strip() if code == 0 and out.strip().startswith("https://") else ""
+
+
+def cmd_google(cloud: Cloud, args):
+    """Everything to set up in Google so people can connect their own accounts, with
+    the exact values to paste, for this app."""
+    cfg = AppConfig.load()
+    if not cfg.google_scopes:
+        say("app.yaml has no google_connect section, so this app doesn't ask people to connect Google.")
+        return 0
+    n = setup_names(cloud, cfg, args)
+    live, preview = service_address(cloud, n, "live"), service_address(cloud, n, "preview")
+    if not live or not preview:
+        say("Run python3 scripts/setup.py app first: the app needs its web addresses before Google can be told them.")
+        if not cloud.dry_run:
+            return 1
+        live, preview = live or "https://LIVE-ADDRESS", preview or "https://PREVIEW-ADDRESS"
+    console = f"https://console.cloud.google.com/auth/clients?project={n.project}"
+    say(f"\nLetting people connect their Google accounts to {cfg.title}")
+    say("\n1. The consent screen (once per project; skip if another app set it up)")
+    say(f"   https://console.cloud.google.com/auth/overview?project={n.project}")
+    say("   Choose Get started. Audience: Internal (only people at your school). Fill in the app name")
+    say("   and a support email, and save.")
+    say("\n2. The permissions, under Data access > Add or remove scopes. Paste these:")
+    for scope, why in cfg.google_scopes:
+        say(f"     {scope}")
+        say(f"       for {why}")
+    say("   Google calls some of these sensitive or restricted. That's fine for an Internal app.")
+    say("\n3. The app's OAuth client:")
+    say(f"   {console}")
+    say("   Create client > Web application. Name it after the app. Under Authorized redirect URIs, add both:")
+    say(f"     {live}/google/callback")
+    say(f"     {preview}/google/callback")
+    say("   (If someone sees redirect_uri_mismatch, one of these is missing or mistyped.) Create, then copy")
+    say("   the Client ID and Client secret.")
+    say("\n4. Give them to the app (each asks for the value, hidden):")
+    say("     python3 scripts/setup.py secret google_oauth_client_id")
+    say("     python3 scripts/setup.py secret google_oauth_client_secret")
+    say("   The key that encrypts each person's permission (google_token_key) is already made.")
+    say("\n5. Turn on the Google APIs the app calls, if app.yaml's apis: doesn't already, and run")
+    say("   python3 scripts/setup.py app again after any change to app.yaml.")
+    say("\nPeople then connect from the app (it sends them to /google/connect). docs/GOOGLE.md has more.")
+    return 0
 
 
 def cmd_secret(cloud: Cloud, args):
@@ -853,7 +930,7 @@ def cmd_remove(cloud: Cloud, args):
 
 
 COMMANDS = {"school": cmd_school, "app": cmd_app, "access": cmd_access, "secret": cmd_secret,
-            "check": cmd_check, "remove": cmd_remove}
+            "google": cmd_google, "check": cmd_check, "remove": cmd_remove}
 
 
 def main(argv=None) -> int:
