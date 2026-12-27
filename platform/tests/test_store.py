@@ -143,13 +143,20 @@ def test_times_come_back_in_utc(store):
 
 
 def test_increment_is_safe_when_requests_overlap(store):
-    results = []
-    threads = [threading.Thread(target=lambda: results.append(store.increment("counters", "tasks", "n")))
-               for _ in range(8)]
+    results, errors = [], []
+
+    def add_one():
+        try:
+            results.append(store.increment("counters", "tasks", "n"))
+        except Exception as e:  # noqa: BLE001 - shown below
+            errors.append(e)
+
+    threads = [threading.Thread(target=add_one) for _ in range(8)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
+    assert not errors, errors
     assert sorted(results) == list(range(1, 9))
 
 
